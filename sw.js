@@ -1,4 +1,4 @@
-const CACHE_NAME = 'volleyscout-v1';
+const CACHE_NAME = 'volleyscout-v2';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.png'];
 
 self.addEventListener('install', (event) => {
