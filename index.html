@@ -9,6 +9,7 @@
     <link rel="apple-touch-icon" href="./icon.png">
     <meta name="theme-color" content="#7f1d1d">
     <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800;900&display=swap');
         body { font-family: 'Inter', sans-serif; overscroll-behavior-y: contain; background-color: #0a0a0a; color: #ffffff; }
@@ -227,6 +228,7 @@
 
             <!-- Bottom Control Bar -->
             <div class="flex-none bg-neutral-950 border-t border-neutral-800 p-3 flex gap-2 z-20 relative" style="padding-bottom: max(0.75rem, env(safe-area-inset-bottom));">
+                <button id="btn-undo" onclick="undoLastAction()" disabled class="bg-neutral-900 text-neutral-600 font-bold py-3 px-3 rounded-lg text-xs uppercase tracking-wide border border-neutral-800 opacity-50 cursor-not-allowed transition-colors">↩ Undo</button>
                 <button onclick="openStats()" class="flex-1 bg-neutral-800 text-white font-bold py-3 rounded-lg text-sm uppercase tracking-wide border border-neutral-700 hover:bg-neutral-700 transition-colors">Stats / Export</button>
                 <button onclick="quickAction('them', 'point', false)" class="flex-1 bg-red-900 text-white font-bold py-3 rounded-lg text-sm uppercase tracking-wide shadow-md border border-red-700 hover:bg-red-800 transition-colors">Opp Point</button>
                 <button onclick="quickAction('us', 'point', false)" class="flex-1 bg-green-700 text-white font-bold py-3 rounded-lg text-sm uppercase tracking-wide shadow-md border border-green-600 hover:bg-green-600 transition-colors">Our Point</button>
@@ -315,9 +317,9 @@
             <div class="p-4 flex flex-col gap-3 border-b border-neutral-900">
                 <div class="flex gap-2">
                     <select id="stat-filter-set" onchange="renderStats()" class="flex-1 bg-neutral-900 border border-neutral-800 text-white rounded p-2 text-sm font-bold outline-none"></select>
-                    <button onclick="exportCSV()" class="bg-neutral-800 border border-neutral-700 text-white px-4 py-2 rounded text-sm font-bold shadow hover:bg-neutral-700 flex items-center gap-2">
+                    <button onclick="exportExcel()" class="bg-neutral-800 border border-neutral-700 text-white px-4 py-2 rounded text-sm font-bold shadow hover:bg-neutral-700 flex items-center gap-2">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
-                        CSV
+                        Excel
                     </button>
                 </div>
                 
@@ -407,9 +409,59 @@
             sets: { us: 0, them: 0 },
             currentSet: 1,
             history: [],
+            undoStack: [],
             selectedPos: null,
             statsTab: 'pbp' // 'pbp' or 'player'
         };
+
+        let autoServeTimeout = null;
+
+        // --- Undo Snapshot & Restore Logic ---
+        function pushUndoSnapshot(label) {
+            state.undoStack.push({
+                label: label,
+                serve: state.serve,
+                court: JSON.parse(JSON.stringify(state.court)),
+                replacedMB: state.replacedMB ? JSON.parse(JSON.stringify(state.replacedMB)) : null,
+                score: { ...state.score },
+                sets: { ...state.sets },
+                currentSet: state.currentSet,
+                history: JSON.parse(JSON.stringify(state.history))
+            });
+            updateUndoButton();
+        }
+
+        function updateUndoButton() {
+            const btn = document.getElementById('btn-undo');
+            if (!btn) return;
+            if (state.undoStack.length === 0) {
+                btn.disabled = true;
+                btn.className = "bg-neutral-900 text-neutral-600 font-bold py-3 px-3 rounded-lg text-xs uppercase tracking-wide border border-neutral-800 opacity-50 cursor-not-allowed transition-colors";
+            } else {
+                btn.disabled = false;
+                btn.className = "bg-amber-600 text-white font-bold py-3 px-3 rounded-lg text-xs uppercase tracking-wide border border-amber-500 shadow-md hover:bg-amber-500 transition-colors";
+            }
+        }
+
+        function undoLastAction() {
+            if (state.undoStack.length === 0) return;
+            clearTimeout(autoServeTimeout);
+            closeAction();
+
+            const snap = state.undoStack.pop();
+            state.serve = snap.serve;
+            state.court = snap.court;
+            state.replacedMB = snap.replacedMB;
+            state.score = snap.score;
+            state.sets = snap.sets;
+            state.currentSet = snap.currentSet;
+            state.history = snap.history;
+
+            updateScoreboard();
+            renderCourt();
+            updateUndoButton();
+            showToast(`↩️ Undid: ${snap.label}`);
+        }
 
         // --- Custom Confirm Logic ---
         let pendingConfirmCallback = null;
@@ -565,6 +617,8 @@
             
             state.startingLibero = state.roster.find(p => p.id === lVal);
             state.replacedMB = null;
+            state.undoStack = [];
+            updateUndoButton();
 
             // BUG FIX: Automatically swap Middle Blocker for Libero at the start if receiving
             if (state.serve === 'them') {
@@ -579,7 +633,8 @@
             renderCourt();
             
             if (state.serve === 'us') {
-                setTimeout(() => openActionPanel(1, true), 500);
+                clearTimeout(autoServeTimeout);
+                autoServeTimeout = setTimeout(() => openActionPanel(1, true), 500);
             }
         }
 
@@ -673,6 +728,7 @@
 
         function executeSub(playerId) {
             const p = state.roster.find(p => p.id === playerId);
+            pushUndoSnapshot(`Sub #${p.num}`);
             state.court[state.selectedPos] = p;
             logEvent(`Sub: In #${p.num} for Pos ${state.selectedPos}`);
             closeSubModal();
@@ -684,6 +740,7 @@
         // --- Scouting Logic ---
         function trackAction(type, quality, endsRally) {
             const p = state.court[state.selectedPos];
+            pushUndoSnapshot(`${type} ${quality} (${p.name})`);
             logEvent(`[${type}] ${quality} - ${p.name}`);
             closeAction();
             
@@ -701,6 +758,9 @@
         }
 
         function quickAction(team, action, isAuto = false) {
+            if (!isAuto) {
+                pushUndoSnapshot(team === 'us' ? 'Our Point' : 'Opp Point');
+            }
             if (team === 'us') {
                 state.score.us++;
                 if (state.serve === 'them') {
@@ -725,7 +785,8 @@
             
             // Auto-serve prompt after brief delay for visual context
             if (team === 'us') {
-                setTimeout(() => openActionPanel(1, true), 800);
+                clearTimeout(autoServeTimeout);
+                autoServeTimeout = setTimeout(() => openActionPanel(1, true), 800);
             }
         }
 
@@ -799,6 +860,9 @@
         }
 
         function endSetConfirm() {
+            clearTimeout(autoServeTimeout);
+            state.undoStack = [];
+            updateUndoButton();
             if(state.sets.us >= 3 || state.sets.them >= 3) {
                 showToast(`MATCH OVER! ${state.sets.us > state.sets.them ? 'US' : 'THEM'} WINS!`, true);
                 setTimeout(openStats, 2000);
@@ -816,11 +880,14 @@
 
         function reqConfirmReset() {
             customConfirm("Are you sure you want to completely reset all match data?", () => {
+                clearTimeout(autoServeTimeout);
                 state.score = { us: 0, them: 0 };
                 state.sets = { us: 0, them: 0 };
                 state.replacedMB = null;
                 state.currentSet = 1;
                 state.history = [];
+                state.undoStack = [];
+                updateUndoButton();
                 document.getElementById('view-stats').classList.add('hidden');
                 document.getElementById('view-setup').classList.remove('hidden');
                 setInitialServe('us');
@@ -1011,20 +1078,183 @@
             }
         }
 
-        function exportCSV() {
-            if(state.history.length === 0) return showToast("No data to export", true);
-            let csv = "Time,Set,Score,Action\n";
-            state.history.forEach(row => {
-                csv += `${row.time},${row.set},"${row.score}","${row.action}"\n`;
+        function computePlayerPeriodStats(events) {
+            const st = {
+                atk: { t: 0, k: 0, play: 0, e: 0 },
+                rec: { t: 0, perf: 0, pos: 0, neut: 0, e: 0 },
+                srv: { t: 0, ace: 0, good: 0, neut: 0, err: 0 },
+                blk: { t: 0, pt: 0, tch: 0, err: 0 }
+            };
+            events.forEach(ev => {
+                if (ev.type === 'Attack') {
+                    st.atk.t++;
+                    if (ev.qual === 'Kill') st.atk.k++;
+                    else if (ev.qual === 'Play') st.atk.play++;
+                    else if (ev.qual === 'Err') st.atk.e++;
+                } else if (ev.type === 'Pass') {
+                    st.rec.t++;
+                    if (ev.qual === '++') { st.rec.perf++; st.rec.pos++; }
+                    else if (ev.qual === '+') { st.rec.pos++; }
+                    else if (ev.qual === '-') { st.rec.neut++; }
+                    else if (ev.qual === '--') { st.rec.e++; }
+                } else if (ev.type === 'Serve') {
+                    st.srv.t++;
+                    if (ev.qual === 'Ace') st.srv.ace++;
+                    else if (ev.qual === 'Good') st.srv.good++;
+                    else if (ev.qual === 'Neutral') st.srv.neut++;
+                    else if (ev.qual === 'Mistake') st.srv.err++;
+                } else if (ev.type === 'Block') {
+                    st.blk.t++;
+                    if (ev.qual === 'Block') st.blk.pt++;
+                    else if (ev.qual === 'Touch') st.blk.tch++;
+                    else if (ev.qual === 'Block out' || ev.qual === 'Invasion') st.blk.err++;
+                }
             });
-            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-            const url = URL.createObjectURL(blob);
-            const link = document.createElement("a");
-            link.setAttribute("href", url);
-            link.setAttribute("download", `VolleyScout_Match_${new Date().toISOString().slice(0,10)}.csv`);
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
+            return st;
+        }
+
+        function exportExcel() {
+            if (state.history.length === 0) return showToast("No data to export", true);
+            if (typeof XLSX === 'undefined') return showToast("Excel library not loaded", true);
+
+            const wb = XLSX.utils.book_new();
+            const pctStr = (n, d) => d > 0 ? `${((n / d) * 100).toFixed(1)}%` : '0.0%';
+            const effStr = (k, e, t) => t > 0 ? `${(((k - e) / t) * 100).toFixed(1)}%` : '0.0%';
+
+            // 1. Play by Play Sheet
+            const pbpRows = [
+                ["Time", "Set", "Score", "Action"],
+                ...state.history.map(h => [h.time, h.set, h.score, h.action])
+            ];
+            const wsPbp = XLSX.utils.aoa_to_sheet(pbpRows);
+            wsPbp['!cols'] = [{ wch: 14 }, { wch: 8 }, { wch: 12 }, { wch: 45 }];
+            XLSX.utils.book_append_sheet(wb, wsPbp, "Play by Play");
+
+            // Group player events by player name
+            const playerEventsMap = {};
+            state.history.forEach(h => {
+                const match = h.action.match(/\[(.*?)\] (.*?) - (.*)/);
+                if (match) {
+                    const type = match[1];
+                    const qual = match[2];
+                    const name = match[3];
+                    if (!playerEventsMap[name]) playerEventsMap[name] = [];
+                    playerEventsMap[name].push({
+                        time: h.time,
+                        set: h.set,
+                        score: h.score,
+                        type: type,
+                        qual: qual
+                    });
+                }
+            });
+
+            // Build ordered player list (roster order first, then any extra names from history)
+            const playersToExport = [];
+            const seenNames = new Set();
+            state.roster.forEach(p => {
+                if (p.name) {
+                    seenNames.add(p.name);
+                    playersToExport.push({
+                        num: p.num,
+                        name: p.name,
+                        role: p.role,
+                        events: playerEventsMap[p.name] || []
+                    });
+                }
+            });
+            Object.keys(playerEventsMap).forEach(name => {
+                if (!seenNames.has(name)) {
+                    playersToExport.push({
+                        num: '',
+                        name: name,
+                        role: '',
+                        events: playerEventsMap[name]
+                    });
+                }
+            });
+
+            // Track used sheet names (Excel max 31 chars, unique, no []:*?/\)
+            const usedSheetNames = new Set(["Play by Play"]);
+            function getUniqueSheetName(num, name) {
+                const prefix = num ? `#${num} ` : '';
+                let raw = `${prefix}${name}`.replace(/[\[\]:*?/\\]/g, '').trim();
+                if (!raw) raw = "Player";
+                let base = raw.slice(0, 31);
+                let candidate = base;
+                let counter = 2;
+                while (usedSheetNames.has(candidate)) {
+                    const suffix = ` (${counter})`;
+                    candidate = base.slice(0, 31 - suffix.length) + suffix;
+                    counter++;
+                }
+                usedSheetNames.add(candidate);
+                return candidate;
+            }
+
+            // Build breakdown periods: Match Total + Set 1..currentSet
+            const periods = [{ label: "Match Total", setNum: null }];
+            for (let s = 1; s <= state.currentSet; s++) {
+                periods.push({ label: `Set ${s}`, setNum: s });
+            }
+
+            // 2. Individual Player Sheets
+            playersToExport.forEach(pl => {
+                const headerLabel = `${pl.num ? '#' + pl.num + ' ' : ''}${pl.name}${pl.role ? ' (' + pl.role + ')' : ''}`;
+                const rows = [
+                    [headerLabel],
+                    [],
+                    [
+                        "Period",
+                        "Atk Total", "Atk Kills", "Atk Kill %", "Atk In Play", "Atk Err", "Atk Eff %",
+                        "Rec Total", "Rec Perf (++)", "Rec Perf %", "Rec Pos (+/++)", "Rec Pos %", "Rec Neut (-)", "Rec Err (--)",
+                        "Srv Total", "Srv Aces", "Srv Ace %", "Srv Good", "Srv Neut", "Srv Mistakes", "Srv Err %",
+                        "Blk Total", "Blk Pts", "Blk %", "Blk Touches", "Blk Err"
+                    ]
+                ];
+
+                periods.forEach(per => {
+                    const evs = per.setNum === null
+                        ? pl.events
+                        : pl.events.filter(e => e.set == per.setNum);
+                    const st = computePlayerPeriodStats(evs);
+
+                    rows.push([
+                        per.label,
+                        st.atk.t, st.atk.k, pctStr(st.atk.k, st.atk.t), st.atk.play, st.atk.e, effStr(st.atk.k, st.atk.e, st.atk.t),
+                        st.rec.t, st.rec.perf, pctStr(st.rec.perf, st.rec.t), st.rec.pos, pctStr(st.rec.pos, st.rec.t), st.rec.neut, st.rec.e,
+                        st.srv.t, st.srv.ace, pctStr(st.srv.ace, st.srv.t), st.srv.good, st.srv.neut, st.srv.err, pctStr(st.srv.err, st.srv.t),
+                        st.blk.t, st.blk.pt, pctStr(st.blk.pt, st.blk.t), st.blk.tch, st.blk.err
+                    ]);
+                });
+
+                rows.push([]);
+                rows.push(["Individual Action Log"]);
+                rows.push(["Time", "Set", "Score", "Skill", "Result"]);
+                if (pl.events.length === 0) {
+                    rows.push(["No actions recorded", "", "", "", ""]);
+                } else {
+                    pl.events.forEach(ev => {
+                        rows.push([ev.time, ev.set, ev.score, ev.type, ev.qual]);
+                    });
+                }
+
+                const wsPlayer = XLSX.utils.aoa_to_sheet(rows);
+                wsPlayer['!cols'] = [
+                    { wch: 15 },
+                    { wch: 11 }, { wch: 11 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 12 },
+                    { wch: 11 }, { wch: 14 }, { wch: 12 }, { wch: 15 }, { wch: 12 }, { wch: 13 }, { wch: 13 },
+                    { wch: 11 }, { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 14 }, { wch: 12 },
+                    { wch: 11 }, { wch: 10 }, { wch: 10 }, { wch: 13 }, { wch: 10 }
+                ];
+
+                const sheetName = getUniqueSheetName(pl.num, pl.name);
+                XLSX.utils.book_append_sheet(wb, wsPlayer, sheetName);
+            });
+
+            const fileName = `VolleyScout_Match_${new Date().toISOString().slice(0, 10)}.xlsx`;
+            XLSX.writeFile(wb, fileName);
+            showToast("📊 Excel Exported");
         }
 
         // Boot
