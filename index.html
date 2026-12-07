@@ -628,10 +628,9 @@
             state.startingLibero = state.roster.find(p => p.id === lVal);
             state.replacedMB = null;
 
-            // BUG FIX: Automatically swap Middle Blocker for Libero at the start if receiving
-            if (state.serve === 'them') {
-                swapMiddleToLibero();
-            }
+            // Automatically swap back-row Middle Blocker for Libero at the start
+            // (If we serve first, exclude Pos 1 so an MB in Pos 1 can serve)
+            swapMiddleToLibero(state.serve === 'us');
 
             document.getElementById('view-setup').classList.add('hidden');
             document.getElementById('view-court').classList.remove('hidden');
@@ -861,14 +860,14 @@
             }
         }
 
-        function swapMiddleToLibero() {
+        function swapMiddleToLibero(excludePos1 = false) {
             if (!state.startingLibero) return;
             // Do not enter if Libero is already on the court
             const liberoOnCourt = Object.values(state.court).some(p => p && p.id === state.startingLibero.id);
             if (liberoOnCourt) return;
 
-            // When losing serve, swap back-row MB (Pos 1, 6, or 5) with Starting Libero
-            const backRowPositions = [1, 6, 5];
+            // Swap back-row MB (Pos 1, 6, or 5; excluding Pos 1 if starting on serve) with Starting Libero
+            const backRowPositions = excludePos1 ? [6, 5] : [1, 6, 5];
             for (const pos of backRowPositions) {
                 if (state.court[pos] && state.court[pos].role === 'MB') {
                     state.replacedMB = state.court[pos];
