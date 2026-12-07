@@ -228,7 +228,7 @@
 
             <!-- Bottom Control Bar -->
             <div class="flex-none bg-neutral-950 border-t border-neutral-800 p-3 flex gap-2 z-20 relative" style="padding-bottom: max(0.75rem, env(safe-area-inset-bottom));">
-                <button id="btn-undo" onclick="undoLastAction()" disabled class="bg-neutral-900 text-neutral-600 font-bold py-3 px-3 rounded-lg text-xs uppercase tracking-wide border border-neutral-800 opacity-50 cursor-not-allowed transition-colors">↩ Undo</button>
+                <button onclick="undoLastAction()" class="bg-neutral-800 text-amber-400 font-bold px-3 py-3 rounded-lg text-sm uppercase tracking-wide border border-neutral-700 hover:bg-neutral-700 transition-colors">↩ Undo</button>
                 <button onclick="openStats()" class="flex-1 bg-neutral-800 text-white font-bold py-3 rounded-lg text-sm uppercase tracking-wide border border-neutral-700 hover:bg-neutral-700 transition-colors">Stats / Export</button>
                 <button onclick="quickAction('them', 'point', false)" class="flex-1 bg-red-900 text-white font-bold py-3 rounded-lg text-sm uppercase tracking-wide shadow-md border border-red-700 hover:bg-red-800 transition-colors">Opp Point</button>
                 <button onclick="quickAction('us', 'point', false)" class="flex-1 bg-green-700 text-white font-bold py-3 rounded-lg text-sm uppercase tracking-wide shadow-md border border-green-600 hover:bg-green-600 transition-colors">Our Point</button>
@@ -251,6 +251,7 @@
             <div class="flex-1 p-3 overflow-y-auto space-y-4">
                 <!-- Service Only Options (shown when we are serving) -->
                 <div id="serve-actions-container" class="hidden space-y-4">
+                    <button onclick="openSubModal(true)" class="w-full bg-neutral-800 text-white py-2 rounded font-bold text-sm uppercase tracking-wider border border-neutral-700">🔄 Substitute Player</button>
                     <div class="bg-neutral-900 p-4 rounded-xl border border-neutral-800">
                         <h3 class="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-3">Service</h3>
                         <div class="flex flex-col gap-3">
@@ -264,7 +265,7 @@
 
                 <!-- Player Actions (shown when clicking on a player) -->
                 <div id="player-actions-container" class="space-y-4">
-                    <button onclick="openSubModal()" class="w-full bg-neutral-800 text-white py-2 rounded font-bold text-sm uppercase tracking-wider border border-neutral-700">🔄 Substitute Player</button>
+                    <button onclick="openSubModal(false)" class="w-full bg-neutral-800 text-white py-2 rounded font-bold text-sm uppercase tracking-wider border border-neutral-700">🔄 Substitute Player</button>
                     
                     <!-- Passing -->
                     <div class="bg-neutral-900 p-3 rounded-xl border border-neutral-800">
@@ -301,6 +302,16 @@
                             <button onclick="trackAction('Block', 'Touch', false)" class="bg-neutral-700 py-3 rounded-lg font-bold text-white text-sm shadow">Touch</button>
                             <button onclick="trackAction('Block', 'Block out', true)" class="bg-red-600 py-3 rounded-lg font-bold text-white text-sm shadow">Block out</button>
                             <button onclick="trackAction('Block', 'Invasion', true)" class="bg-red-600 py-3 rounded-lg font-bold text-white text-sm shadow">Invasion</button>
+                        </div>
+                    </div>
+
+                    <!-- Dig -->
+                    <div class="bg-neutral-900 p-3 rounded-xl border border-neutral-800">
+                        <h3 class="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-2">Dig</h3>
+                        <div class="grid grid-cols-3 gap-2">
+                            <button onclick="trackAction('Dig', '+', false)" class="bg-green-600 py-3 rounded-lg font-black text-white shadow">+</button>
+                            <button onclick="trackAction('Dig', '/', false)" class="bg-black border border-neutral-700 py-3 rounded-lg font-black text-white shadow">/</button>
+                            <button onclick="trackAction('Dig', '-', true)" class="bg-red-600 py-3 rounded-lg font-black text-white shadow">-</button>
                         </div>
                     </div>
                 </div>
@@ -411,43 +422,38 @@
             history: [],
             undoStack: [],
             selectedPos: null,
+            subKeepServeMode: false,
             statsTab: 'pbp' // 'pbp' or 'player'
         };
 
-        let autoServeTimeout = null;
+        let servePromptTimer = null;
 
-        // --- Undo Snapshot & Restore Logic ---
-        function pushUndoSnapshot(label) {
+        // --- Undo Snapshot Logic ---
+        function saveUndoState(reopenServe = false) {
+            const courtCopy = {};
+            for (let i = 1; i <= 6; i++) {
+                courtCopy[i] = state.court[i] ? { ...state.court[i] } : null;
+            }
             state.undoStack.push({
-                label: label,
                 serve: state.serve,
-                court: JSON.parse(JSON.stringify(state.court)),
-                replacedMB: state.replacedMB ? JSON.parse(JSON.stringify(state.replacedMB)) : null,
+                court: courtCopy,
+                replacedMB: state.replacedMB ? { ...state.replacedMB } : null,
                 score: { ...state.score },
                 sets: { ...state.sets },
                 currentSet: state.currentSet,
-                history: JSON.parse(JSON.stringify(state.history))
+                historyLength: state.history.length,
+                reopenServe: reopenServe
             });
-            updateUndoButton();
-        }
-
-        function updateUndoButton() {
-            const btn = document.getElementById('btn-undo');
-            if (!btn) return;
-            if (state.undoStack.length === 0) {
-                btn.disabled = true;
-                btn.className = "bg-neutral-900 text-neutral-600 font-bold py-3 px-3 rounded-lg text-xs uppercase tracking-wide border border-neutral-800 opacity-50 cursor-not-allowed transition-colors";
-            } else {
-                btn.disabled = false;
-                btn.className = "bg-amber-600 text-white font-bold py-3 px-3 rounded-lg text-xs uppercase tracking-wide border border-amber-500 shadow-md hover:bg-amber-500 transition-colors";
-            }
         }
 
         function undoLastAction() {
-            if (state.undoStack.length === 0) return;
-            clearTimeout(autoServeTimeout);
-            closeAction();
-
+            if (state.undoStack.length === 0) {
+                return showToast("Nothing to undo", true);
+            }
+            if (servePromptTimer) {
+                clearTimeout(servePromptTimer);
+                servePromptTimer = null;
+            }
             const snap = state.undoStack.pop();
             state.serve = snap.serve;
             state.court = snap.court;
@@ -455,12 +461,16 @@
             state.score = snap.score;
             state.sets = snap.sets;
             state.currentSet = snap.currentSet;
-            state.history = snap.history;
+            state.history = state.history.slice(0, snap.historyLength);
 
             updateScoreboard();
             renderCourt();
-            updateUndoButton();
-            showToast(`↩️ Undid: ${snap.label}`);
+            if (snap.reopenServe && state.serve === 'us') {
+                openActionPanel(1, true);
+            } else {
+                closeAction();
+            }
+            showToast("↩ Last action undone");
         }
 
         // --- Custom Confirm Logic ---
@@ -617,8 +627,6 @@
             
             state.startingLibero = state.roster.find(p => p.id === lVal);
             state.replacedMB = null;
-            state.undoStack = [];
-            updateUndoButton();
 
             // BUG FIX: Automatically swap Middle Blocker for Libero at the start if receiving
             if (state.serve === 'them') {
@@ -633,8 +641,7 @@
             renderCourt();
             
             if (state.serve === 'us') {
-                clearTimeout(autoServeTimeout);
-                autoServeTimeout = setTimeout(() => openActionPanel(1, true), 500);
+                setTimeout(() => openActionPanel(1, true), 500);
             }
         }
 
@@ -702,7 +709,8 @@
             document.getElementById('action-panel').classList.remove('open');
         }
 
-        function openSubModal() {
+        function openSubModal(keepServeMode = false) {
+            state.subKeepServeMode = keepServeMode;
             const list = document.getElementById('sub-list');
             list.innerHTML = '';
             const currentCourtIds = Object.values(state.court).map(p => p.id);
@@ -727,25 +735,42 @@
         }
 
         function executeSub(playerId) {
+            saveUndoState(state.subKeepServeMode);
             const p = state.roster.find(p => p.id === playerId);
-            pushUndoSnapshot(`Sub #${p.num}`);
             state.court[state.selectedPos] = p;
-            logEvent(`Sub: In #${p.num} for Pos ${state.selectedPos}`);
+            logEvent(`Sub: In #${p.num} for Pos ${state.selectedPos}`, { type: 'Sub' });
             closeSubModal();
-            closeAction();
             renderCourt();
-            showToast(`🔄 #${p.num} Subbed In`);
+            if (state.subKeepServeMode) {
+                document.getElementById('action-player-name').innerText = `#${p.num} ${p.name}`;
+                document.getElementById('action-pos-label').innerText = `Pos ${state.selectedPos} • Serving`;
+                document.getElementById('action-role-icon').innerHTML = `<div class="w-6 h-6 relative">${SVGS[p.role] || SVGS['OH']}</div>`;
+                showToast(`🔄 #${p.num} Subbed In`);
+            } else {
+                closeAction();
+                showToast(`🔄 #${p.num} Subbed In`);
+            }
         }
 
         // --- Scouting Logic ---
         function trackAction(type, quality, endsRally) {
+            const isServe = (type === 'Serve');
+            saveUndoState(isServe);
+
             const p = state.court[state.selectedPos];
-            pushUndoSnapshot(`${type} ${quality} (${p.name})`);
-            logEvent(`[${type}] ${quality} - ${p.name}`);
+            logEvent(`[${type}] ${quality} - ${p.name}`, {
+                type: 'Skill',
+                playerId: p.id,
+                playerNum: p.num,
+                playerName: p.name,
+                playerRole: p.role,
+                skill: type,
+                quality: quality
+            });
             closeAction();
             
             if (endsRally) {
-                if (quality === 'Err' || quality === '--' || quality === 'Mistake' || quality === 'Invasion' || quality === 'Block out') {
+                if (quality === 'Err' || quality === '--' || quality === 'Mistake' || quality === 'Invasion' || quality === 'Block out' || (type === 'Dig' && quality === '-')) {
                     // Our error -> Their point
                     quickAction('them', 'point', true);
                 } else if (quality === 'Kill' || quality === 'Ace' || quality === 'Pt' || quality === 'Block') {
@@ -759,8 +784,16 @@
 
         function quickAction(team, action, isAuto = false) {
             if (!isAuto) {
-                pushUndoSnapshot(team === 'us' ? 'Our Point' : 'Opp Point');
+                saveUndoState(false);
             }
+            const servingBefore = state.serve;
+            let phase = '';
+            if (servingBefore === 'them') {
+                phase = team === 'us' ? 'Side-Out Won' : 'Side-Out Lost';
+            } else {
+                phase = team === 'us' ? 'Break Point Won' : 'Break Point Lost';
+            }
+
             if (team === 'us') {
                 state.score.us++;
                 if (state.serve === 'them') {
@@ -775,7 +808,13 @@
                 }
             }
 
-            logEvent(`Point ${team === 'us' ? 'US' : 'THEM'} (${state.score.us}-${state.score.them})`);
+            logEvent(`Point ${team === 'us' ? 'US' : 'THEM'} (${state.score.us}-${state.score.them})`, {
+                type: 'Point',
+                pointTeam: team,
+                servingBefore: servingBefore,
+                phase: phase,
+                isAuto: isAuto
+            });
             updateScoreboard();
             renderCourt();
             
@@ -785,8 +824,11 @@
             
             // Auto-serve prompt after brief delay for visual context
             if (team === 'us') {
-                clearTimeout(autoServeTimeout);
-                autoServeTimeout = setTimeout(() => openActionPanel(1, true), 800);
+                if (servePromptTimer) clearTimeout(servePromptTimer);
+                servePromptTimer = setTimeout(() => {
+                    servePromptTimer = null;
+                    openActionPanel(1, true);
+                }, 800);
             }
         }
 
@@ -860,9 +902,6 @@
         }
 
         function endSetConfirm() {
-            clearTimeout(autoServeTimeout);
-            state.undoStack = [];
-            updateUndoButton();
             if(state.sets.us >= 3 || state.sets.them >= 3) {
                 showToast(`MATCH OVER! ${state.sets.us > state.sets.them ? 'US' : 'THEM'} WINS!`, true);
                 setTimeout(openStats, 2000);
@@ -880,14 +919,12 @@
 
         function reqConfirmReset() {
             customConfirm("Are you sure you want to completely reset all match data?", () => {
-                clearTimeout(autoServeTimeout);
                 state.score = { us: 0, them: 0 };
                 state.sets = { us: 0, them: 0 };
                 state.replacedMB = null;
                 state.currentSet = 1;
                 state.history = [];
                 state.undoStack = [];
-                updateUndoButton();
                 document.getElementById('view-stats').classList.add('hidden');
                 document.getElementById('view-setup').classList.remove('hidden');
                 setInitialServe('us');
@@ -896,12 +933,13 @@
         }
 
         // --- Utils & Exports ---
-        function logEvent(action) {
+        function logEvent(action, meta = {}) {
             state.history.push({
                 set: state.currentSet,
                 score: `${state.score.us}-${state.score.them}`,
                 action: action,
-                time: new Date().toLocaleTimeString()
+                time: new Date().toLocaleTimeString(),
+                ...meta
             });
         }
 
@@ -952,6 +990,100 @@
             document.getElementById('view-court').classList.add('flex');
         }
 
+        function parsePlayerStats(events) {
+            const pStats = {};
+            events.forEach(h => {
+                const match = h.action.match(/\[(.*?)\] (.*?) - (.*)/);
+                if (match || h.skill) {
+                    const type = h.skill || match[1];
+                    const qual = h.quality || match[2];
+                    const rawName = h.playerName || match[3];
+                    const rosterMatch = state.roster.find(r => (h.playerId && r.id === h.playerId) || r.name === rawName);
+                    const key = h.playerId || (rosterMatch ? rosterMatch.id : rawName);
+
+                    if (!pStats[key]) {
+                        pStats[key] = {
+                            id: key,
+                            num: h.playerNum || (rosterMatch ? rosterMatch.num : ''),
+                            name: rawName,
+                            role: h.playerRole || (rosterMatch ? rosterMatch.role : ''),
+                            atk: { t: 0, k: 0, p: 0, e: 0 },
+                            rec: { t: 0, perf: 0, pos: 0, neg: 0, e: 0 },
+                            srv: { t: 0, ace: 0, good: 0, neu: 0, err: 0 },
+                            blk: { t: 0, pt: 0, tch: 0, err: 0 },
+                            dig: { t: 0, pos: 0, slash: 0, err: 0 },
+                            logs: []
+                        };
+                    }
+
+                    const st = pStats[key];
+                    st.logs.push({
+                        time: h.time,
+                        set: h.set,
+                        score: h.score,
+                        skill: type,
+                        quality: qual
+                    });
+
+                    if (type === 'Attack') {
+                        st.atk.t++;
+                        if (qual === 'Kill') st.atk.k++;
+                        else if (qual === 'Play') st.atk.p++;
+                        else if (qual === 'Err') st.atk.e++;
+                    } else if (type === 'Pass') {
+                        st.rec.t++;
+                        if (qual === '++') { st.rec.perf++; st.rec.pos++; }
+                        else if (qual === '+') { st.rec.pos++; }
+                        else if (qual === '-') { st.rec.neg++; }
+                        else if (qual === '--') { st.rec.e++; }
+                    } else if (type === 'Serve') {
+                        st.srv.t++;
+                        if (qual === 'Ace') st.srv.ace++;
+                        else if (qual === 'Good') st.srv.good++;
+                        else if (qual === 'Neutral') st.srv.neu++;
+                        else if (qual === 'Mistake') st.srv.err++;
+                    } else if (type === 'Block') {
+                        st.blk.t++;
+                        if (qual === 'Block') st.blk.pt++;
+                        else if (qual === 'Touch') st.blk.tch++;
+                        else if (qual === 'Block out' || qual === 'Invasion') st.blk.err++;
+                    } else if (type === 'Dig') {
+                        st.dig.t++;
+                        if (qual === '+') st.dig.pos++;
+                        else if (qual === '/') st.dig.slash++;
+                        else if (qual === '-') st.dig.err++;
+                    }
+                }
+            });
+            return pStats;
+        }
+
+        function computeRallyEval(events) {
+            let soWon = 0, soOpp = 0, bpWon = 0, bpOpp = 0;
+            let usPts = 0, themPts = 0, oppErrorsOther = 0;
+
+            events.forEach(h => {
+                if (h.type === 'Point' || h.action.startsWith('Point ')) {
+                    const isUs = h.pointTeam ? h.pointTeam === 'us' : h.action.startsWith('Point US');
+                    if (isUs) {
+                        usPts++;
+                        if (!h.isAuto) oppErrorsOther++;
+                    } else {
+                        themPts++;
+                    }
+
+                    if (h.phase === 'Side-Out Won') { soOpp++; soWon++; }
+                    else if (h.phase === 'Side-Out Lost') { soOpp++; }
+                    else if (h.phase === 'Break Point Won') { bpOpp++; bpWon++; }
+                    else if (h.phase === 'Break Point Lost') { bpOpp++; }
+                }
+            });
+
+            const soPct = soOpp > 0 ? ((soWon / soOpp) * 100).toFixed(1) + '%' : '0.0%';
+            const bpPct = bpOpp > 0 ? ((bpWon / bpOpp) * 100).toFixed(1) + '%' : '0.0%';
+            return { usPts, themPts, soWon, soOpp, soPct, bpWon, bpOpp, bpPct, oppErrorsOther };
+        }
+
         function renderStats() {
             const container = document.getElementById('stats-container');
             const setFilter = document.getElementById('stat-filter-set').value;
@@ -975,48 +1107,7 @@
                     </div>
                 `;
             } else {
-                // Parse Player Stats
-                const pStats = {};
-                
-                filteredHistory.forEach(h => {
-                    // Regex expects: [ActionType] Quality - PlayerName
-                    const match = h.action.match(/\[(.*?)\] (.*?) - (.*)/);
-                    if (match) {
-                        const type = match[1];
-                        const qual = match[2];
-                        const name = match[3];
-                        
-                        if (!pStats[name]) {
-                            pStats[name] = {
-                                atk: { t: 0, k: 0, e: 0 },
-                                rec: { t: 0, perf: 0, pos: 0, e: 0 },
-                                srv: { t: 0, ace: 0, err: 0 },
-                                blk: { t: 0, pt: 0, tch: 0, err: 0 }
-                            };
-                        }
-                        
-                        const st = pStats[name];
-                        if (type === 'Attack') {
-                            st.atk.t++;
-                            if (qual === 'Kill') st.atk.k++;
-                            if (qual === 'Err') st.atk.e++;
-                        } else if (type === 'Pass') {
-                            st.rec.t++;
-                            if (qual === '++') { st.rec.perf++; st.rec.pos++; }
-                            if (qual === '+') { st.rec.pos++; }
-                            if (qual === '--') st.rec.e++;
-                        } else if (type === 'Serve') {
-                            st.srv.t++;
-                            if (qual === 'Ace') st.srv.ace++;
-                            if (qual === 'Mistake') st.srv.err++;
-                        } else if (type === 'Block') {
-                            st.blk.t++;
-                            if (qual === 'Block') st.blk.pt++;
-                            if (qual === 'Touch') st.blk.tch++;
-                            if (qual === 'Block out' || qual === 'Invasion') st.blk.err++;
-                        }
-                    }
-                });
+                const pStats = parsePlayerStats(filteredHistory);
 
                 if (Object.keys(pStats).length === 0) {
                     container.innerHTML = '<div class="text-neutral-500 italic p-4 text-center">No player stats available for this filter.</div>';
@@ -1028,10 +1119,10 @@
                 const pct = (n, d) => d > 0 ? ((n/d)*100).toFixed(0) : 0;
                 const eff = (k, e, t) => t > 0 ? (((k-e)/t)*100).toFixed(0) : 0;
 
-                for (const [name, st] of Object.entries(pStats)) {
+                for (const st of Object.values(pStats)) {
                     html += `
                         <div class="bg-neutral-900 border border-neutral-800 rounded-lg p-4 shadow">
-                            <h3 class="font-black text-white text-base border-b border-neutral-800 pb-2 mb-3 uppercase tracking-wider">${name}</h3>
+                            <h3 class="font-black text-white text-base border-b border-neutral-800 pb-2 mb-3 uppercase tracking-wider">${st.num ? '#' + st.num + ' ' : ''}${st.name}</h3>
                             <div class="grid grid-cols-2 gap-y-4 gap-x-2">
                                 
                                 <!-- Attack -->
@@ -1069,6 +1160,17 @@
                                     <div class="text-xs text-red-400 mt-1">Err: ${st.blk.err}</div>
                                 </div>
 
+                                <!-- Dig -->
+                                <div class="bg-neutral-950/50 p-2 rounded border border-neutral-800/50 col-span-2">
+                                    <h4 class="text-[10px] uppercase text-neutral-500 font-bold mb-1">Dig</h4>
+                                    <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                                        <div class="text-neutral-300">Total: ${st.dig.t}</div>
+                                        <div class="text-green-400 font-bold">Dig (+): ${st.dig.pos} (${pct(st.dig.pos, st.dig.t)}%)</div>
+                                        <div class="text-neutral-400">Slash (/): ${st.dig.slash}</div>
+                                        <div class="text-red-400">Err (-): ${st.dig.err}</div>
+                                    </div>
+                                </div>
+
                             </div>
                         </div>
                     `;
@@ -1078,183 +1180,199 @@
             }
         }
 
-        function computePlayerPeriodStats(events) {
-            const st = {
-                atk: { t: 0, k: 0, play: 0, e: 0 },
-                rec: { t: 0, perf: 0, pos: 0, neut: 0, e: 0 },
-                srv: { t: 0, ace: 0, good: 0, neut: 0, err: 0 },
-                blk: { t: 0, pt: 0, tch: 0, err: 0 }
-            };
-            events.forEach(ev => {
-                if (ev.type === 'Attack') {
-                    st.atk.t++;
-                    if (ev.qual === 'Kill') st.atk.k++;
-                    else if (ev.qual === 'Play') st.atk.play++;
-                    else if (ev.qual === 'Err') st.atk.e++;
-                } else if (ev.type === 'Pass') {
-                    st.rec.t++;
-                    if (ev.qual === '++') { st.rec.perf++; st.rec.pos++; }
-                    else if (ev.qual === '+') { st.rec.pos++; }
-                    else if (ev.qual === '-') { st.rec.neut++; }
-                    else if (ev.qual === '--') { st.rec.e++; }
-                } else if (ev.type === 'Serve') {
-                    st.srv.t++;
-                    if (ev.qual === 'Ace') st.srv.ace++;
-                    else if (ev.qual === 'Good') st.srv.good++;
-                    else if (ev.qual === 'Neutral') st.srv.neut++;
-                    else if (ev.qual === 'Mistake') st.srv.err++;
-                } else if (ev.type === 'Block') {
-                    st.blk.t++;
-                    if (ev.qual === 'Block') st.blk.pt++;
-                    else if (ev.qual === 'Touch') st.blk.tch++;
-                    else if (ev.qual === 'Block out' || ev.qual === 'Invasion') st.blk.err++;
-                }
-            });
-            return st;
-        }
-
         function exportExcel() {
             if (state.history.length === 0) return showToast("No data to export", true);
-            if (typeof XLSX === 'undefined') return showToast("Excel library not loaded", true);
+            if (typeof XLSX === 'undefined') return showToast("Excel library loading, please retry", true);
 
             const wb = XLSX.utils.book_new();
-            const pctStr = (n, d) => d > 0 ? `${((n / d) * 100).toFixed(1)}%` : '0.0%';
-            const effStr = (k, e, t) => t > 0 ? `${(((k - e) / t) * 100).toFixed(1)}%` : '0.0%';
+            const pctStr = (n, d) => d > 0 ? ((n / d) * 100).toFixed(1) + '%' : '0.0%';
+            const effStr = (k, e, t) => t > 0 ? (((k - e) / t) * 100).toFixed(1) + '%' : '0.0%';
 
-            // 1. Play by Play Sheet
-            const pbpRows = [
-                ["Time", "Set", "Score", "Action"],
-                ...state.history.map(h => [h.time, h.set, h.score, h.action])
+            const setsPlayed = [...new Set(state.history.map(h => h.set))].sort((a, b) => a - b);
+            const matchStats = parsePlayerStats(state.history);
+
+            // Totals for Team Box Score
+            const tot = {
+                pts: 0, net: 0,
+                srvT: 0, srvAce: 0, srvErr: 0,
+                recT: 0, recPerf: 0, recPos: 0, recNeg: 0, recErr: 0,
+                atkT: 0, atkK: 0, atkP: 0, atkE: 0,
+                blkT: 0, blkPt: 0, blkTch: 0, blkErr: 0,
+                digT: 0, digPos: 0, digSlash: 0, digErr: 0
+            };
+
+            const boxRows = [];
+            const playerOrder = [];
+            state.roster.forEach(r => {
+                if (matchStats[r.id]) playerOrder.push(matchStats[r.id]);
+            });
+            Object.values(matchStats).forEach(st => {
+                if (!playerOrder.some(p => p.id === st.id)) playerOrder.push(st);
+            });
+
+            playerOrder.forEach(st => {
+                const earned = st.atk.k + st.srv.ace + st.blk.pt;
+                const errors = st.atk.e + st.srv.err + st.rec.e + st.blk.err + st.dig.err;
+                const net = earned - errors;
+
+                tot.pts += earned; tot.net += net;
+                tot.srvT += st.srv.t; tot.srvAce += st.srv.ace; tot.srvErr += st.srv.err;
+                tot.recT += st.rec.t; tot.recPerf += st.rec.perf; tot.recPos += st.rec.pos; tot.recNeg += st.rec.neg; tot.recErr += st.rec.e;
+                tot.atkT += st.atk.t; tot.atkK += st.atk.k; tot.atkP += st.atk.p; tot.atkE += st.atk.e;
+                tot.blkT += st.blk.t; tot.blkPt += st.blk.pt; tot.blkTch += st.blk.tch; tot.blkErr += st.blk.err;
+                tot.digT += st.dig.t; tot.digPos += st.dig.pos; tot.digSlash += st.dig.slash; tot.digErr += st.dig.err;
+
+                boxRows.push([
+                    st.num, st.name, st.role, earned, net,
+                    st.srv.t, st.srv.ace, st.srv.err, pctStr(st.srv.ace, st.srv.t),
+                    st.rec.t, st.rec.perf, st.rec.pos - st.rec.perf, st.rec.neg, st.rec.e, pctStr(st.rec.pos, st.rec.t), pctStr(st.rec.perf, st.rec.t),
+                    st.atk.t, st.atk.k, st.atk.p, st.atk.e, pctStr(st.atk.k, st.atk.t), effStr(st.atk.k, st.atk.e, st.atk.t),
+                    st.blk.pt, st.blk.tch, st.blk.err,
+                    st.dig.t, st.dig.pos, st.dig.slash, st.dig.err, pctStr(st.dig.pos, st.dig.t)
+                ]);
+            });
+
+            // --- SHEET 1: Team Box Score (including Side-Out % & Break Point %) ---
+            const matchEval = computeRallyEval(state.history);
+            const teamErrorsTotal = tot.atkE + tot.srvErr + tot.recErr + tot.blkErr + tot.digErr;
+            const sheet1Data = [
+                ["VOLLEYSCOUT ELITE - TEAM BOX SCORE & EVALUATION"],
+                [],
+                ["SIDE-OUT & BREAK POINT EVALUATION"],
+                ["Scope", "Score (Us-Them)", "Side-Out Won", "Side-Out Opp", "Side-Out %", "Break Points Won", "Break Point Opp", "Break Point %", "Earned Pts (K+A+B)", "Opp Errors / Other", "Our Total Errors"],
+                ["Match Total", `${matchEval.usPts}-${matchEval.themPts}`, matchEval.soWon, matchEval.soOpp, matchEval.soPct, matchEval.bpWon, matchEval.bpOpp, matchEval.bpPct, tot.pts, matchEval.oppErrorsOther, teamErrorsTotal]
             ];
-            const wsPbp = XLSX.utils.aoa_to_sheet(pbpRows);
-            wsPbp['!cols'] = [{ wch: 14 }, { wch: 8 }, { wch: 12 }, { wch: 45 }];
+
+            setsPlayed.forEach(sNum => {
+                const setEvents = state.history.filter(h => h.set === sNum);
+                const sEval = computeRallyEval(setEvents);
+                const sPlayerStats = parsePlayerStats(setEvents);
+                let sEarned = 0, sErrors = 0;
+                Object.values(sPlayerStats).forEach(st => {
+                    sEarned += st.atk.k + st.srv.ace + st.blk.pt;
+                    sErrors += st.atk.e + st.srv.err + st.rec.e + st.blk.err + st.dig.err;
+                });
+                sheet1Data.push([
+                    `Set ${sNum}`, `${sEval.usPts}-${sEval.themPts}`, sEval.soWon, sEval.soOpp, sEval.soPct, sEval.bpWon, sEval.bpOpp, sEval.bpPct, sEarned, sEval.oppErrorsOther, sErrors
+                ]);
+            });
+
+            sheet1Data.push([]);
+            sheet1Data.push(["TEAM BOX SCORE OVERVIEW"]);
+            sheet1Data.push([
+                "#", "Player", "Role", "Total Pts", "Net (+/-)",
+                "Serve Tot", "Serve Ace", "Serve Err", "Ace %",
+                "Pass Tot", "Pass ++", "Pass +", "Pass -", "Pass Err (--)", "Pos %", "Perf %",
+                "Atk Tot", "Atk Kill", "Atk Play", "Atk Err", "Kill %", "Atk Eff %",
+                "Blk Pt", "Blk Touch", "Blk Err",
+                "Dig Tot", "Dig +", "Dig /", "Dig -", "Dig + %"
+            ]);
+            boxRows.forEach(r => sheet1Data.push(r));
+            sheet1Data.push([
+                "", "TEAM TOTAL", "", tot.pts, tot.net,
+                tot.srvT, tot.srvAce, tot.srvErr, pctStr(tot.srvAce, tot.srvT),
+                tot.recT, tot.recPerf, tot.recPos - tot.recPerf, tot.recNeg, tot.recErr, pctStr(tot.recPos, tot.recT), pctStr(tot.recPerf, tot.recT),
+                tot.atkT, tot.atkK, tot.atkP, tot.atkE, pctStr(tot.atkK, tot.atkT), effStr(tot.atkK, tot.atkE, tot.atkT),
+                tot.blkPt, tot.blkTch, tot.blkErr,
+                tot.digT, tot.digPos, tot.digSlash, tot.digErr, pctStr(tot.digPos, tot.digT)
+            ]);
+
+            const wsBox = XLSX.utils.aoa_to_sheet(sheet1Data);
+            XLSX.utils.book_append_sheet(wb, wsBox, "Team Box Score");
+
+            // --- SHEET 2: Play by Play ---
+            const pbpData = [
+                ["Time", "Set", "Score", "Serving", "Phase", "Action"]
+            ];
+            state.history.forEach(row => {
+                pbpData.push([
+                    row.time,
+                    row.set,
+                    row.score,
+                    row.servingBefore ? (row.servingBefore === 'us' ? 'Us' : 'Them') : '',
+                    row.phase || '',
+                    row.action
+                ]);
+            });
+            const wsPbp = XLSX.utils.aoa_to_sheet(pbpData);
             XLSX.utils.book_append_sheet(wb, wsPbp, "Play by Play");
 
-            // Group player events by player name
-            const playerEventsMap = {};
-            state.history.forEach(h => {
-                const match = h.action.match(/\[(.*?)\] (.*?) - (.*)/);
-                if (match) {
-                    const type = match[1];
-                    const qual = match[2];
-                    const name = match[3];
-                    if (!playerEventsMap[name]) playerEventsMap[name] = [];
-                    playerEventsMap[name].push({
-                        time: h.time,
-                        set: h.set,
-                        score: h.score,
-                        type: type,
-                        qual: qual
-                    });
+            // --- SHEETS 3+: Individual Player Sheets ---
+            const usedSheetNames = new Set(["Team Box Score", "Play by Play"]);
+            const allPlayersForSheets = [...state.roster];
+            playerOrder.forEach(st => {
+                if (!allPlayersForSheets.some(r => r.id === st.id)) {
+                    allPlayersForSheets.push({ id: st.id, num: st.num, name: st.name, role: st.role });
                 }
             });
 
-            // Build ordered player list (roster order first, then any extra names from history)
-            const playersToExport = [];
-            const seenNames = new Set();
-            state.roster.forEach(p => {
-                if (p.name) {
-                    seenNames.add(p.name);
-                    playersToExport.push({
-                        num: p.num,
-                        name: p.name,
-                        role: p.role,
-                        events: playerEventsMap[p.name] || []
-                    });
-                }
-            });
-            Object.keys(playerEventsMap).forEach(name => {
-                if (!seenNames.has(name)) {
-                    playersToExport.push({
-                        num: '',
-                        name: name,
-                        role: '',
-                        events: playerEventsMap[name]
-                    });
-                }
-            });
-
-            // Track used sheet names (Excel max 31 chars, unique, no []:*?/\)
-            const usedSheetNames = new Set(["Play by Play"]);
-            function getUniqueSheetName(num, name) {
-                const prefix = num ? `#${num} ` : '';
-                let raw = `${prefix}${name}`.replace(/[\[\]:*?/\\]/g, '').trim();
-                if (!raw) raw = "Player";
-                let base = raw.slice(0, 31);
-                let candidate = base;
+            allPlayersForSheets.forEach(player => {
+                const rawName = `${player.num ? '#' + player.num + ' ' : ''}${player.name || 'Player'}`.replace(/[:\\/?*\[\]]/g, '').trim() || 'Player';
+                let sheetName = rawName.slice(0, 31);
                 let counter = 2;
-                while (usedSheetNames.has(candidate)) {
-                    const suffix = ` (${counter})`;
-                    candidate = base.slice(0, 31 - suffix.length) + suffix;
-                    counter++;
+                while (usedSheetNames.has(sheetName)) {
+                    const suffix = ` (${counter++})`;
+                    sheetName = rawName.slice(0, 31 - suffix.length) + suffix;
                 }
-                usedSheetNames.add(candidate);
-                return candidate;
-            }
+                usedSheetNames.add(sheetName);
 
-            // Build breakdown periods: Match Total + Set 1..currentSet
-            const periods = [{ label: "Match Total", setNum: null }];
-            for (let s = 1; s <= state.currentSet; s++) {
-                periods.push({ label: `Set ${s}`, setNum: s });
-            }
-
-            // 2. Individual Player Sheets
-            playersToExport.forEach(pl => {
-                const headerLabel = `${pl.num ? '#' + pl.num + ' ' : ''}${pl.name}${pl.role ? ' (' + pl.role + ')' : ''}`;
-                const rows = [
-                    [headerLabel],
+                const pSheetData = [
+                    [`Player: ${player.num ? '#' + player.num + ' ' : ''}${player.name}`, `Role: ${player.role || '-'}`],
                     [],
                     [
-                        "Period",
-                        "Atk Total", "Atk Kills", "Atk Kill %", "Atk In Play", "Atk Err", "Atk Eff %",
-                        "Rec Total", "Rec Perf (++)", "Rec Perf %", "Rec Pos (+/++)", "Rec Pos %", "Rec Neut (-)", "Rec Err (--)",
-                        "Srv Total", "Srv Aces", "Srv Ace %", "Srv Good", "Srv Neut", "Srv Mistakes", "Srv Err %",
-                        "Blk Total", "Blk Pts", "Blk %", "Blk Touches", "Blk Err"
+                        "Scope", "Total Pts", "Net (+/-)",
+                        "Serve Tot", "Serve Ace", "Serve Good", "Serve Neutral", "Serve Err", "Ace %",
+                        "Pass Tot", "Pass ++", "Pass +", "Pass -", "Pass Err (--)", "Pos %", "Perf %",
+                        "Atk Tot", "Atk Kill", "Atk Play", "Atk Err", "Kill %", "Atk Eff %",
+                        "Blk Tot", "Blk Pt", "Blk Touch", "Blk Err", "Blk Pt %",
+                        "Dig Tot", "Dig +", "Dig /", "Dig -", "Dig + %"
                     ]
                 ];
 
-                periods.forEach(per => {
-                    const evs = per.setNum === null
-                        ? pl.events
-                        : pl.events.filter(e => e.set == per.setNum);
-                    const st = computePlayerPeriodStats(evs);
+                const buildPlayerScopeRow = (label, eventsSubset) => {
+                    const statsMap = parsePlayerStats(eventsSubset);
+                    const st = statsMap[player.id] || statsMap[player.name] || {
+                        atk: { t: 0, k: 0, p: 0, e: 0 },
+                        rec: { t: 0, perf: 0, pos: 0, neg: 0, e: 0 },
+                        srv: { t: 0, ace: 0, good: 0, neu: 0, err: 0 },
+                        blk: { t: 0, pt: 0, tch: 0, err: 0 },
+                        dig: { t: 0, pos: 0, slash: 0, err: 0 }
+                    };
+                    const earned = st.atk.k + st.srv.ace + st.blk.pt;
+                    const errors = st.atk.e + st.srv.err + st.rec.e + st.blk.err + st.dig.err;
+                    return [
+                        label, earned, earned - errors,
+                        st.srv.t, st.srv.ace, st.srv.good, st.srv.neu, st.srv.err, pctStr(st.srv.ace, st.srv.t),
+                        st.rec.t, st.rec.perf, st.rec.pos - st.rec.perf, st.rec.neg, st.rec.e, pctStr(st.rec.pos, st.rec.t), pctStr(st.rec.perf, st.rec.t),
+                        st.atk.t, st.atk.k, st.atk.p, st.atk.e, pctStr(st.atk.k, st.atk.t), effStr(st.atk.k, st.atk.e, st.atk.t),
+                        st.blk.t, st.blk.pt, st.blk.tch, st.blk.err, pctStr(st.blk.pt, st.blk.t),
+                        st.dig.t, st.dig.pos, st.dig.slash, st.dig.err, pctStr(st.dig.pos, st.dig.t)
+                    ];
+                };
 
-                    rows.push([
-                        per.label,
-                        st.atk.t, st.atk.k, pctStr(st.atk.k, st.atk.t), st.atk.play, st.atk.e, effStr(st.atk.k, st.atk.e, st.atk.t),
-                        st.rec.t, st.rec.perf, pctStr(st.rec.perf, st.rec.t), st.rec.pos, pctStr(st.rec.pos, st.rec.t), st.rec.neut, st.rec.e,
-                        st.srv.t, st.srv.ace, pctStr(st.srv.ace, st.srv.t), st.srv.good, st.srv.neut, st.srv.err, pctStr(st.srv.err, st.srv.t),
-                        st.blk.t, st.blk.pt, pctStr(st.blk.pt, st.blk.t), st.blk.tch, st.blk.err
-                    ]);
+                pSheetData.push(buildPlayerScopeRow("Match Total", state.history));
+                setsPlayed.forEach(sNum => {
+                    pSheetData.push(buildPlayerScopeRow(`Set ${sNum}`, state.history.filter(h => h.set === sNum)));
                 });
 
-                rows.push([]);
-                rows.push(["Individual Action Log"]);
-                rows.push(["Time", "Set", "Score", "Skill", "Result"]);
-                if (pl.events.length === 0) {
-                    rows.push(["No actions recorded", "", "", "", ""]);
-                } else {
-                    pl.events.forEach(ev => {
-                        rows.push([ev.time, ev.set, ev.score, ev.type, ev.qual]);
+                pSheetData.push([]);
+                pSheetData.push(["PLAYER ACTION LOG"]);
+                pSheetData.push(["Time", "Set", "Score", "Skill", "Rating"]);
+
+                const fullPlayerStats = matchStats[player.id] || matchStats[player.name];
+                if (fullPlayerStats && fullPlayerStats.logs.length > 0) {
+                    fullPlayerStats.logs.forEach(l => {
+                        pSheetData.push([l.time, l.set, l.score, l.skill, l.quality]);
                     });
+                } else {
+                    pSheetData.push(["No actions recorded for this player"]);
                 }
 
-                const wsPlayer = XLSX.utils.aoa_to_sheet(rows);
-                wsPlayer['!cols'] = [
-                    { wch: 15 },
-                    { wch: 11 }, { wch: 11 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 12 },
-                    { wch: 11 }, { wch: 14 }, { wch: 12 }, { wch: 15 }, { wch: 12 }, { wch: 13 }, { wch: 13 },
-                    { wch: 11 }, { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 14 }, { wch: 12 },
-                    { wch: 11 }, { wch: 10 }, { wch: 10 }, { wch: 13 }, { wch: 10 }
-                ];
-
-                const sheetName = getUniqueSheetName(pl.num, pl.name);
+                const wsPlayer = XLSX.utils.aoa_to_sheet(pSheetData);
                 XLSX.utils.book_append_sheet(wb, wsPlayer, sheetName);
             });
 
-            const fileName = `VolleyScout_Match_${new Date().toISOString().slice(0, 10)}.xlsx`;
-            XLSX.writeFile(wb, fileName);
-            showToast("📊 Excel Exported");
+            XLSX.writeFile(wb, `VolleyScout_Match_${new Date().toISOString().slice(0, 10)}.xlsx`);
         }
 
         // Boot
