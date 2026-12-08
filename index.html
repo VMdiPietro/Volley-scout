@@ -203,6 +203,7 @@
                 <div class="flex-none px-4">
                     <button onclick="endSetConfirm()" class="bg-neutral-800 border border-neutral-700 text-white px-3 py-1.5 rounded text-[10px] font-bold uppercase tracking-wider">End Set</button>
                     <div class="text-center mt-2 text-xs font-black text-neutral-500" id="current-set-label">SET 1</div>
+                    <div class="text-center mt-0.5 text-xs font-black text-amber-400 tracking-wider" id="current-rotation-label">S1</div>
                 </div>
                 <div class="text-center flex-1">
                     <p class="text-xs font-bold text-neutral-400 uppercase tracking-widest mb-1">Opponent</p>
@@ -419,6 +420,7 @@
             score: { us: 0, them: 0 },
             sets: { us: 0, them: 0 },
             currentSet: 1,
+            rotationPos: 1,
             history: [],
             undoStack: [],
             selectedPos: null,
@@ -441,6 +443,7 @@
                 score: { ...state.score },
                 sets: { ...state.sets },
                 currentSet: state.currentSet,
+                rotationPos: state.rotationPos,
                 historyLength: state.history.length,
                 reopenServe: reopenServe
             });
@@ -461,6 +464,7 @@
             state.score = snap.score;
             state.sets = snap.sets;
             state.currentSet = snap.currentSet;
+            state.rotationPos = snap.rotationPos || 1;
             state.history = state.history.slice(0, snap.historyLength);
 
             updateScoreboard();
@@ -628,6 +632,15 @@
             state.startingLibero = state.roster.find(p => p.id === lVal);
             state.replacedMB = null;
 
+            // Determine initial Setter rotation (S1-S6) from starting lineup
+            state.rotationPos = 1;
+            for (let i = 1; i <= 6; i++) {
+                if (state.court[i] && state.court[i].role === 'S') {
+                    state.rotationPos = i;
+                    break;
+                }
+            }
+
             // Automatically swap back-row Middle Blocker for Libero at the start
             // (If we serve first, exclude Pos 1 so an MB in Pos 1 can serve)
             swapMiddleToLibero(state.serve === 'us');
@@ -645,9 +658,41 @@
         }
 
         // --- Court Render & Logic ---
+        function getVisualZoneMap() {
+            const visualMap = {};
+            const assignRow = (rowZones, preferredByRole) => {
+                const used = new Set();
+                const unassigned = [];
+                rowZones.forEach(rotPos => {
+                    const player = state.court[rotPos];
+                    if (!player) return;
+                    const pref = preferredByRole[player.role];
+                    if (pref && !used.has(pref)) {
+                        visualMap[rotPos] = pref;
+                        used.add(pref);
+                    } else {
+                        unassigned.push(rotPos);
+                    }
+                });
+                unassigned.forEach(rotPos => {
+                    const fallback = rowZones.find(z => !used.has(z)) || rotPos;
+                    visualMap[rotPos] = fallback;
+                    used.add(fallback);
+                });
+            };
+
+            // Front row usual positions: OH -> 4, MB -> 3, OP/S -> 2
+            assignRow([4, 3, 2], { 'OH': 4, 'MB': 3, 'OP': 2, 'S': 2, 'L': 3 });
+            // Back row usual positions: L/MB -> 5, OH -> 6, OP/S -> 1
+            assignRow([5, 6, 1], { 'L': 5, 'MB': 5, 'OH': 6, 'OP': 1, 'S': 1 });
+
+            return visualMap;
+        }
+
         function renderCourt() {
             const court = document.getElementById('court-nodes');
             court.innerHTML = '';
+            const visualZones = getVisualZoneMap();
             
             for (let i = 1; i <= 6; i++) {
                 const player = state.court[i];
@@ -655,9 +700,10 @@
                 
                 const isServing = (state.serve === 'us' && i === 1);
                 const svgArt = SVGS[player.role] || SVGS['OH'];
+                const displayPos = visualZones[i] || i;
                 
                 court.innerHTML += `
-                    <div class="player-node pos-${i} ${isServing ? 'active-server' : ''}" onclick="openActionPanel(${i})">
+                    <div class="player-node pos-${displayPos} ${isServing ? 'active-server' : ''}" onclick="openActionPanel(${i})">
                         <div class="node-svg-bg">${svgArt}</div>
                         <div class="node-content">
                             <span class="absolute top-1.5 left-2 text-xs font-black text-white drop-shadow-[0_2px_4px_rgba(0,0,0,1)]">${player.num}</span>
@@ -675,6 +721,7 @@
             document.getElementById('sets-us').innerText = `Sets: ${state.sets.us}`;
             document.getElementById('sets-them').innerText = `Sets: ${state.sets.them}`;
             document.getElementById('current-set-label').innerText = `SET ${state.currentSet}`;
+            document.getElementById('current-rotation-label').innerText = `S${state.rotationPos}`;
             
             if (state.serve === 'us') {
                 document.getElementById('serve-ind-us').classList.replace('bg-transparent', 'bg-red-600');
@@ -835,6 +882,7 @@
             const temp = state.court[1];
             for (let i = 1; i < 6; i++) state.court[i] = state.court[i + 1];
             state.court[6] = temp;
+            state.rotationPos = state.rotationPos === 1 ? 6 : state.rotationPos - 1;
             swapLiberoToMiddle();
         }
 
@@ -922,6 +970,7 @@
                 state.sets = { us: 0, them: 0 };
                 state.replacedMB = null;
                 state.currentSet = 1;
+                state.rotationPos = 1;
                 state.history = [];
                 state.undoStack = [];
                 document.getElementById('view-stats').classList.add('hidden');
