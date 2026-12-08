@@ -124,6 +124,12 @@
             </div>
 
             <div class="p-5 space-y-6 flex-1">
+                <!-- Match Info Section -->
+                <div class="bg-neutral-900 rounded-xl p-4 border border-neutral-800">
+                    <label for="opponent-name-input" class="text-xs font-bold text-neutral-400 uppercase tracking-widest block mb-2">Opponent Team Name</label>
+                    <input type="text" id="opponent-name-input" oninput="setOpponentName(this.value)" placeholder="e.g. Tigers VC" class="w-full bg-neutral-800 text-white text-sm font-bold p-2.5 rounded-lg border border-neutral-700 outline-none focus:border-red-500">
+                </div>
+
                 <!-- Roster Section -->
                 <div class="bg-neutral-900 rounded-xl p-4 border border-neutral-800">
                     <div class="flex justify-between items-center mb-3">
@@ -206,7 +212,7 @@
                     <div class="text-center mt-0.5 text-xs font-black text-amber-400 tracking-wider" id="current-rotation-label">S1</div>
                 </div>
                 <div class="text-center flex-1">
-                    <p class="text-xs font-bold text-neutral-400 uppercase tracking-widest mb-1">Opponent</p>
+                    <p class="text-xs font-bold text-neutral-400 uppercase tracking-widest mb-1 truncate px-1" id="scoreboard-opp-label">Opponent</p>
                     <div class="text-4xl font-black text-neutral-300 leading-none" id="score-them">0</div>
                     <div class="text-xs font-bold text-neutral-500 mt-1" id="sets-them">Sets: 0</div>
                 </div>
@@ -288,10 +294,11 @@
                             <svg class="w-4 h-4 text-neutral-500" fill="currentColor" viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
                             Attack
                         </h3>
-                        <div class="grid grid-cols-3 gap-2">
-                            <button onclick="trackAction('Attack', 'Kill', true)" class="bg-green-600 py-3 rounded-lg font-black text-white shadow">Kill</button>
-                            <button onclick="trackAction('Attack', 'Play', false)" class="bg-neutral-700 py-3 rounded-lg font-black text-white shadow">In Play</button>
-                            <button onclick="trackAction('Attack', 'Err', true)" class="bg-red-600 py-3 rounded-lg font-black text-white shadow">Error</button>
+                        <div class="grid grid-cols-4 gap-2">
+                            <button onclick="trackAction('Attack', 'Kill', true)" class="bg-green-600 py-3 rounded-lg font-black text-white text-sm shadow">Kill</button>
+                            <button onclick="trackAction('Attack', 'Play', false)" class="bg-neutral-700 py-3 rounded-lg font-black text-white text-sm shadow">In Play</button>
+                            <button onclick="trackAction('Attack', 'Blocked', true)" class="bg-red-600 py-3 rounded-lg font-black text-white text-sm shadow">Blocked</button>
+                            <button onclick="trackAction('Attack', 'Err', true)" class="bg-red-600 py-3 rounded-lg font-black text-white text-sm shadow">Error</button>
                         </div>
                     </div>
 
@@ -412,6 +419,8 @@
         // --- App State ---
         let state = {
             roster: [],
+            opponentName: '',
+            activeView: 'setup',
             serve: 'us',
             lineup: {},
             court: {},
@@ -429,6 +438,74 @@
         };
 
         let servePromptTimer = null;
+
+        // --- Live Match Auto-Save ---
+        function saveMatchState() {
+            try {
+                const payload = {
+                    opponentName: state.opponentName,
+                    activeView: state.activeView,
+                    serve: state.serve,
+                    lineup: state.lineup,
+                    court: state.court,
+                    startingLibero: state.startingLibero,
+                    replacedMB: state.replacedMB,
+                    score: state.score,
+                    sets: state.sets,
+                    currentSet: state.currentSet,
+                    rotationPos: state.rotationPos,
+                    history: state.history,
+                    undoStack: state.undoStack
+                };
+                localStorage.setItem('volleyScoutActiveMatch', JSON.stringify(payload));
+            } catch (e) {
+                console.warn('Auto-save failed:', e);
+            }
+        }
+
+        function loadMatchState() {
+            try {
+                const raw = localStorage.getItem('volleyScoutActiveMatch');
+                if (!raw) return false;
+                const saved = JSON.parse(raw);
+                if (!saved) return false;
+
+                state.opponentName = saved.opponentName || '';
+                state.activeView = saved.activeView || 'setup';
+                state.serve = saved.serve || 'us';
+                state.lineup = saved.lineup || {};
+                state.court = saved.court || {};
+                state.startingLibero = saved.startingLibero || null;
+                state.replacedMB = saved.replacedMB || null;
+                state.score = saved.score || { us: 0, them: 0 };
+                state.sets = saved.sets || { us: 0, them: 0 };
+                state.currentSet = saved.currentSet || 1;
+                state.rotationPos = saved.rotationPos || 1;
+                state.history = saved.history || [];
+                state.undoStack = saved.undoStack || [];
+
+                const oppInput = document.getElementById('opponent-name-input');
+                if (oppInput) oppInput.value = state.opponentName;
+
+                if (state.activeView === 'court' && Object.keys(state.court).length === 6) {
+                    document.getElementById('view-setup').classList.add('hidden');
+                    document.getElementById('view-court').classList.remove('hidden');
+                    document.getElementById('view-court').classList.add('flex');
+                    updateScoreboard();
+                    renderCourt();
+                    return true;
+                }
+            } catch (e) {
+                console.warn('Failed to restore saved match:', e);
+            }
+            return false;
+        }
+
+        function setOpponentName(val) {
+            state.opponentName = val.trim();
+            updateScoreboard();
+            saveMatchState();
+        }
 
         // --- Undo Snapshot Logic ---
         function saveUndoState(reopenServe = false) {
@@ -469,6 +546,7 @@
 
             updateScoreboard();
             renderCourt();
+            saveMatchState();
             if (snap.reopenServe && state.serve === 'us') {
                 openActionPanel(1, true);
             } else {
@@ -501,6 +579,9 @@
             renderRosterList();
             populateDropdowns();
             setInitialServe('us');
+            if (loadMatchState()) {
+                showToast("Match Restored");
+            }
         }
 
         // --- Setup Logic ---
@@ -648,9 +729,11 @@
             document.getElementById('view-setup').classList.add('hidden');
             document.getElementById('view-court').classList.remove('hidden');
             document.getElementById('view-court').classList.add('flex');
+            state.activeView = 'court';
             
             updateScoreboard();
             renderCourt();
+            saveMatchState();
             
             if (state.serve === 'us') {
                 setTimeout(() => openActionPanel(1, true), 500);
@@ -722,6 +805,8 @@
             document.getElementById('sets-them').innerText = `Sets: ${state.sets.them}`;
             document.getElementById('current-set-label').innerText = `SET ${state.currentSet}`;
             document.getElementById('current-rotation-label').innerText = `S${state.rotationPos}`;
+            const oppLabel = document.getElementById('scoreboard-opp-label');
+            if (oppLabel) oppLabel.innerText = state.opponentName || 'Opponent';
             
             if (state.serve === 'us') {
                 document.getElementById('serve-ind-us').classList.replace('bg-transparent', 'bg-red-600');
@@ -787,6 +872,7 @@
             logEvent(`Sub: In #${p.num} for Pos ${state.selectedPos}`, { type: 'Sub' });
             closeSubModal();
             renderCourt();
+            saveMatchState();
             if (state.subKeepServeMode) {
                 document.getElementById('action-player-name').innerText = `#${p.num} ${p.name}`;
                 document.getElementById('action-pos-label').innerText = `Pos ${state.selectedPos} • Serving`;
@@ -816,14 +902,15 @@
             closeAction();
             
             if (endsRally) {
-                if (quality === 'Err' || quality === '--' || quality === 'Mistake' || quality === 'Invasion' || quality === 'Block out' || (type === 'Dig' && quality === '-')) {
-                    // Our error -> Their point
+                if (quality === 'Err' || quality === 'Blocked' || quality === '--' || quality === 'Mistake' || quality === 'Invasion' || quality === 'Block out' || (type === 'Dig' && quality === '-')) {
+                    // Our error / blocked -> Their point
                     quickAction('them', 'point', true);
                 } else if (quality === 'Kill' || quality === 'Ace' || quality === 'Pt' || quality === 'Block') {
                     // Our success -> Our point
                     quickAction('us', 'point', true);
                 }
             } else {
+                saveMatchState();
                 showToast(`✅ ${type} ${quality}`);
             }
         }
@@ -833,6 +920,7 @@
                 saveUndoState(false);
             }
             const servingBefore = state.serve;
+            const rallyRotation = `S${state.rotationPos}`;
             let phase = '';
             if (servingBefore === 'them') {
                 phase = team === 'us' ? 'Side-Out Won' : 'Side-Out Lost';
@@ -859,10 +947,12 @@
                 pointTeam: team,
                 servingBefore: servingBefore,
                 phase: phase,
+                rotation: rallyRotation,
                 isAuto: isAuto
             });
             updateScoreboard();
             renderCourt();
+            saveMatchState();
             
             if (!isAuto) showToast(team === 'us' ? '🔥 Point US!' : '❌ Point THEM', team === 'them');
             
@@ -957,7 +1047,9 @@
             state.score = { us: 0, them: 0 };
             state.replacedMB = null;
             state.currentSet++;
+            state.activeView = 'setup';
             logEvent(`--- START SET ${state.currentSet} ---`);
+            saveMatchState();
             document.getElementById('view-court').classList.add('hidden');
             document.getElementById('view-court').classList.remove('flex');
             document.getElementById('view-setup').classList.remove('hidden');
@@ -966,6 +1058,9 @@
 
         function reqConfirmReset() {
             customConfirm("Are you sure you want to completely reset all match data?", () => {
+                localStorage.removeItem('volleyScoutActiveMatch');
+                state.opponentName = '';
+                state.activeView = 'setup';
                 state.score = { us: 0, them: 0 };
                 state.sets = { us: 0, them: 0 };
                 state.replacedMB = null;
@@ -973,6 +1068,8 @@
                 state.rotationPos = 1;
                 state.history = [];
                 state.undoStack = [];
+                const oppInput = document.getElementById('opponent-name-input');
+                if (oppInput) oppInput.value = '';
                 document.getElementById('view-stats').classList.add('hidden');
                 document.getElementById('view-setup').classList.remove('hidden');
                 setInitialServe('us');
@@ -984,6 +1081,7 @@
         function logEvent(action, meta = {}) {
             state.history.push({
                 set: state.currentSet,
+                rotation: `S${state.rotationPos}`,
                 score: `${state.score.us}-${state.score.them}`,
                 action: action,
                 time: new Date().toLocaleTimeString(),
@@ -1055,7 +1153,7 @@
                             num: h.playerNum || (rosterMatch ? rosterMatch.num : ''),
                             name: rawName,
                             role: h.playerRole || (rosterMatch ? rosterMatch.role : ''),
-                            atk: { t: 0, k: 0, p: 0, e: 0 },
+                            atk: { t: 0, k: 0, p: 0, b: 0, e: 0 },
                             rec: { t: 0, perf: 0, pos: 0, neg: 0, e: 0 },
                             srv: { t: 0, ace: 0, good: 0, neu: 0, err: 0 },
                             blk: { t: 0, pt: 0, tch: 0, err: 0 },
@@ -1068,6 +1166,7 @@
                     st.logs.push({
                         time: h.time,
                         set: h.set,
+                        rotation: h.rotation || '',
                         score: h.score,
                         skill: type,
                         quality: qual
@@ -1077,6 +1176,7 @@
                         st.atk.t++;
                         if (qual === 'Kill') st.atk.k++;
                         else if (qual === 'Play') st.atk.p++;
+                        else if (qual === 'Blocked') st.atk.b++;
                         else if (qual === 'Err') st.atk.e++;
                     } else if (type === 'Pass') {
                         st.rec.t++;
@@ -1148,7 +1248,7 @@
                             ${filteredHistory.map(h => `
                                 <div class="flex gap-3 py-1 border-b border-neutral-800/50 text-xs">
                                     <span class="text-neutral-500 w-12 shrink-0">${h.score}</span>
-                                    <span class="${h.action.includes('Kill') || h.action.includes('Ace') || h.action.includes('Point US') || h.action.includes('Block') && !h.action.includes('out') ? 'text-green-400' : h.action.includes('Err') || h.action.includes('Mistake') || h.action.includes('Invasion') || h.action.includes('Point THEM') || h.action.includes('--') ? 'text-red-400' : 'text-neutral-300'}">${h.action}</span>
+                                    <span class="${h.action.includes('Kill') || h.action.includes('Ace') || h.action.includes('Point US') || h.action.includes('Block') && !h.action.includes('out') && !h.action.includes('Blocked') ? 'text-green-400' : h.action.includes('Err') || h.action.includes('Blocked') || h.action.includes('Mistake') || h.action.includes('Invasion') || h.action.includes('Point THEM') || h.action.includes('--') ? 'text-red-400' : 'text-neutral-300'}">${h.action}</span>
                                 </div>
                             `).reverse().join('') || '<div class="text-neutral-500 italic text-center py-4">No events yet.</div>'}
                         </div>
@@ -1178,8 +1278,8 @@
                                     <h4 class="text-[10px] uppercase text-neutral-500 font-bold mb-1">Attack</h4>
                                     <div class="text-xs text-neutral-300">Total: ${st.atk.t}</div>
                                     <div class="text-xs text-green-400 font-bold">Kills: ${st.atk.k} (${pct(st.atk.k, st.atk.t)}%)</div>
-                                    <div class="text-xs text-red-400">Err: ${st.atk.e}</div>
-                                    <div class="text-xs text-white font-bold mt-1 bg-neutral-800 inline-block px-1.5 py-0.5 rounded">Eff: ${eff(st.atk.k, st.atk.e, st.atk.t)}%</div>
+                                    <div class="text-xs text-red-400">Err: ${st.atk.e} | Blk: ${st.atk.b}</div>
+                                    <div class="text-xs text-white font-bold mt-1 bg-neutral-800 inline-block px-1.5 py-0.5 rounded">Eff: ${eff(st.atk.k, st.atk.e + st.atk.b, st.atk.t)}%</div>
                                 </div>
 
                                 <!-- Reception -->
@@ -1244,7 +1344,7 @@
                 pts: 0, net: 0,
                 srvT: 0, srvAce: 0, srvErr: 0,
                 recT: 0, recPerf: 0, recPos: 0, recNeg: 0, recErr: 0,
-                atkT: 0, atkK: 0, atkP: 0, atkE: 0,
+                atkT: 0, atkK: 0, atkP: 0, atkB: 0, atkE: 0,
                 blkT: 0, blkPt: 0, blkTch: 0, blkErr: 0,
                 digT: 0, digPos: 0, digSlash: 0, digErr: 0
             };
@@ -1260,13 +1360,13 @@
 
             playerOrder.forEach(st => {
                 const earned = st.atk.k + st.srv.ace + st.blk.pt;
-                const errors = st.atk.e + st.srv.err + st.rec.e + st.blk.err + st.dig.err;
+                const errors = st.atk.e + st.atk.b + st.srv.err + st.rec.e + st.blk.err + st.dig.err;
                 const net = earned - errors;
 
                 tot.pts += earned; tot.net += net;
                 tot.srvT += st.srv.t; tot.srvAce += st.srv.ace; tot.srvErr += st.srv.err;
                 tot.recT += st.rec.t; tot.recPerf += st.rec.perf; tot.recPos += st.rec.pos; tot.recNeg += st.rec.neg; tot.recErr += st.rec.e;
-                tot.atkT += st.atk.t; tot.atkK += st.atk.k; tot.atkP += st.atk.p; tot.atkE += st.atk.e;
+                tot.atkT += st.atk.t; tot.atkK += st.atk.k; tot.atkP += st.atk.p; tot.atkB += st.atk.b; tot.atkE += st.atk.e;
                 tot.blkT += st.blk.t; tot.blkPt += st.blk.pt; tot.blkTch += st.blk.tch; tot.blkErr += st.blk.err;
                 tot.digT += st.dig.t; tot.digPos += st.dig.pos; tot.digSlash += st.dig.slash; tot.digErr += st.dig.err;
 
@@ -1274,17 +1374,20 @@
                     st.num, st.name, st.role, earned, net,
                     st.srv.t, st.srv.ace, st.srv.err, pctStr(st.srv.ace, st.srv.t),
                     st.rec.t, st.rec.perf, st.rec.pos - st.rec.perf, st.rec.neg, st.rec.e, pctStr(st.rec.pos, st.rec.t), pctStr(st.rec.perf, st.rec.t),
-                    st.atk.t, st.atk.k, st.atk.p, st.atk.e, pctStr(st.atk.k, st.atk.t), effStr(st.atk.k, st.atk.e, st.atk.t),
+                    st.atk.t, st.atk.k, st.atk.p, st.atk.b, st.atk.e, pctStr(st.atk.k, st.atk.t), effStr(st.atk.k, st.atk.e + st.atk.b, st.atk.t),
                     st.blk.pt, st.blk.tch, st.blk.err,
                     st.dig.t, st.dig.pos, st.dig.slash, st.dig.err, pctStr(st.dig.pos, st.dig.t)
                 ]);
             });
 
-            // --- SHEET 1: Team Box Score (including Side-Out % & Break Point %) ---
+            // --- SHEET 1: Team Box Score (including Side-Out %, Break Point %, & Rotation S1-S6) ---
             const matchEval = computeRallyEval(state.history);
-            const teamErrorsTotal = tot.atkE + tot.srvErr + tot.recErr + tot.blkErr + tot.digErr;
+            const teamErrorsTotal = tot.atkE + tot.atkB + tot.srvErr + tot.recErr + tot.blkErr + tot.digErr;
+            const sheetTitle = state.opponentName
+                ? `VOLLEYSCOUT ELITE - TEAM BOX SCORE (VS ${state.opponentName.toUpperCase()})`
+                : "VOLLEYSCOUT ELITE - TEAM BOX SCORE & EVALUATION";
             const sheet1Data = [
-                ["VOLLEYSCOUT ELITE - TEAM BOX SCORE & EVALUATION"],
+                [sheetTitle],
                 [],
                 ["SIDE-OUT & BREAK POINT EVALUATION"],
                 ["Scope", "Score (Us-Them)", "Side-Out Won", "Side-Out Opp", "Side-Out %", "Break Points Won", "Break Point Opp", "Break Point %", "Earned Pts (K+A+B)", "Opp Errors / Other", "Our Total Errors"],
@@ -1298,10 +1401,31 @@
                 let sEarned = 0, sErrors = 0;
                 Object.values(sPlayerStats).forEach(st => {
                     sEarned += st.atk.k + st.srv.ace + st.blk.pt;
-                    sErrors += st.atk.e + st.srv.err + st.rec.e + st.blk.err + st.dig.err;
+                    sErrors += st.atk.e + st.atk.b + st.srv.err + st.rec.e + st.blk.err + st.dig.err;
                 });
                 sheet1Data.push([
                     `Set ${sNum}`, `${sEval.usPts}-${sEval.themPts}`, sEval.soWon, sEval.soOpp, sEval.soPct, sEval.bpWon, sEval.bpOpp, sEval.bpPct, sEarned, sEval.oppErrorsOther, sErrors
+                ]);
+            });
+
+            // Rotation S1-S6 Breakdown Table
+            sheet1Data.push([]);
+            sheet1Data.push(["ROTATION EVALUATION (S1 - S6)"]);
+            sheet1Data.push(["Rotation", "Side-Out Won", "Side-Out Opp", "Side-Out %", "Break Points Won", "Break Point Opp", "Break Point %", "Total Pts Won", "Total Pts Lost", "Net (+/-)"]);
+            ['S1', 'S2', 'S3', 'S4', 'S5', 'S6'].forEach(rot => {
+                const rotEvents = state.history.filter(h => h.rotation === rot);
+                const rEval = computeRallyEval(rotEvents);
+                sheet1Data.push([
+                    rot,
+                    rEval.soWon,
+                    rEval.soOpp,
+                    rEval.soPct,
+                    rEval.bpWon,
+                    rEval.bpOpp,
+                    rEval.bpPct,
+                    rEval.usPts,
+                    rEval.themPts,
+                    rEval.usPts - rEval.themPts
                 ]);
             });
 
@@ -1311,7 +1435,7 @@
                 "#", "Player", "Role", "Total Pts", "Net (+/-)",
                 "Serve Tot", "Serve Ace", "Serve Err", "Ace %",
                 "Pass Tot", "Pass ++", "Pass +", "Pass -", "Pass Err (--)", "Pos %", "Perf %",
-                "Atk Tot", "Atk Kill", "Atk Play", "Atk Err", "Kill %", "Atk Eff %",
+                "Atk Tot", "Atk Kill", "Atk Play", "Atk Blk", "Atk Err", "Kill %", "Atk Eff %",
                 "Blk Pt", "Blk Touch", "Blk Err",
                 "Dig Tot", "Dig +", "Dig /", "Dig -", "Dig + %"
             ]);
@@ -1320,7 +1444,7 @@
                 "", "TEAM TOTAL", "", tot.pts, tot.net,
                 tot.srvT, tot.srvAce, tot.srvErr, pctStr(tot.srvAce, tot.srvT),
                 tot.recT, tot.recPerf, tot.recPos - tot.recPerf, tot.recNeg, tot.recErr, pctStr(tot.recPos, tot.recT), pctStr(tot.recPerf, tot.recT),
-                tot.atkT, tot.atkK, tot.atkP, tot.atkE, pctStr(tot.atkK, tot.atkT), effStr(tot.atkK, tot.atkE, tot.atkT),
+                tot.atkT, tot.atkK, tot.atkP, tot.atkB, tot.atkE, pctStr(tot.atkK, tot.atkT), effStr(tot.atkK, tot.atkE + tot.atkB, tot.atkT),
                 tot.blkPt, tot.blkTch, tot.blkErr,
                 tot.digT, tot.digPos, tot.digSlash, tot.digErr, pctStr(tot.digPos, tot.digT)
             ]);
@@ -1330,12 +1454,13 @@
 
             // --- SHEET 2: Play by Play ---
             const pbpData = [
-                ["Time", "Set", "Score", "Serving", "Phase", "Action"]
+                ["Time", "Set", "Rotation", "Score", "Serving", "Phase", "Action"]
             ];
             state.history.forEach(row => {
                 pbpData.push([
                     row.time,
                     row.set,
+                    row.rotation || '',
                     row.score,
                     row.servingBefore ? (row.servingBefore === 'us' ? 'Us' : 'Them') : '',
                     row.phase || '',
@@ -1371,7 +1496,7 @@
                         "Scope", "Total Pts", "Net (+/-)",
                         "Serve Tot", "Serve Ace", "Serve Good", "Serve Neutral", "Serve Err", "Ace %",
                         "Pass Tot", "Pass ++", "Pass +", "Pass -", "Pass Err (--)", "Pos %", "Perf %",
-                        "Atk Tot", "Atk Kill", "Atk Play", "Atk Err", "Kill %", "Atk Eff %",
+                        "Atk Tot", "Atk Kill", "Atk Play", "Atk Blk", "Atk Err", "Kill %", "Atk Eff %",
                         "Blk Tot", "Blk Pt", "Blk Touch", "Blk Err", "Blk Pt %",
                         "Dig Tot", "Dig +", "Dig /", "Dig -", "Dig + %"
                     ]
@@ -1380,19 +1505,19 @@
                 const buildPlayerScopeRow = (label, eventsSubset) => {
                     const statsMap = parsePlayerStats(eventsSubset);
                     const st = statsMap[player.id] || statsMap[player.name] || {
-                        atk: { t: 0, k: 0, p: 0, e: 0 },
+                        atk: { t: 0, k: 0, p: 0, b: 0, e: 0 },
                         rec: { t: 0, perf: 0, pos: 0, neg: 0, e: 0 },
                         srv: { t: 0, ace: 0, good: 0, neu: 0, err: 0 },
                         blk: { t: 0, pt: 0, tch: 0, err: 0 },
                         dig: { t: 0, pos: 0, slash: 0, err: 0 }
                     };
                     const earned = st.atk.k + st.srv.ace + st.blk.pt;
-                    const errors = st.atk.e + st.srv.err + st.rec.e + st.blk.err + st.dig.err;
+                    const errors = st.atk.e + st.atk.b + st.srv.err + st.rec.e + st.blk.err + st.dig.err;
                     return [
                         label, earned, earned - errors,
                         st.srv.t, st.srv.ace, st.srv.good, st.srv.neu, st.srv.err, pctStr(st.srv.ace, st.srv.t),
                         st.rec.t, st.rec.perf, st.rec.pos - st.rec.perf, st.rec.neg, st.rec.e, pctStr(st.rec.pos, st.rec.t), pctStr(st.rec.perf, st.rec.t),
-                        st.atk.t, st.atk.k, st.atk.p, st.atk.e, pctStr(st.atk.k, st.atk.t), effStr(st.atk.k, st.atk.e, st.atk.t),
+                        st.atk.t, st.atk.k, st.atk.p, st.atk.b, st.atk.e, pctStr(st.atk.k, st.atk.t), effStr(st.atk.k, st.atk.e + st.atk.b, st.atk.t),
                         st.blk.t, st.blk.pt, st.blk.tch, st.blk.err, pctStr(st.blk.pt, st.blk.t),
                         st.dig.t, st.dig.pos, st.dig.slash, st.dig.err, pctStr(st.dig.pos, st.dig.t)
                     ];
@@ -1405,12 +1530,12 @@
 
                 pSheetData.push([]);
                 pSheetData.push(["PLAYER ACTION LOG"]);
-                pSheetData.push(["Time", "Set", "Score", "Skill", "Rating"]);
+                pSheetData.push(["Time", "Set", "Rotation", "Score", "Skill", "Rating"]);
 
                 const fullPlayerStats = matchStats[player.id] || matchStats[player.name];
                 if (fullPlayerStats && fullPlayerStats.logs.length > 0) {
                     fullPlayerStats.logs.forEach(l => {
-                        pSheetData.push([l.time, l.set, l.score, l.skill, l.quality]);
+                        pSheetData.push([l.time, l.set, l.rotation || '', l.score, l.skill, l.quality]);
                     });
                 } else {
                     pSheetData.push(["No actions recorded for this player"]);
@@ -1420,7 +1545,13 @@
                 XLSX.utils.book_append_sheet(wb, wsPlayer, sheetName);
             });
 
-            XLSX.writeFile(wb, `VolleyScout_Match_${new Date().toISOString().slice(0, 10)}.xlsx`);
+            const safeOpp = state.opponentName
+                ? state.opponentName.replace(/[/\\?%*:|"<>]/g, '').trim().replace(/\s+/g, '_')
+                : '';
+            const fileName = safeOpp
+                ? `VolleyScout_vs_${safeOpp}_${new Date().toISOString().slice(0, 10)}.xlsx`
+                : `VolleyScout_Match_${new Date().toISOString().slice(0, 10)}.xlsx`;
+            XLSX.writeFile(wb, fileName);
         }
 
         // Boot
