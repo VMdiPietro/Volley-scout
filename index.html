@@ -206,9 +206,12 @@
                     <div class="text-4xl font-black text-white leading-none" id="score-us">0</div>
                     <div class="text-xs font-bold text-neutral-500 mt-1" id="sets-us">Sets: 0</div>
                 </div>
-                <div class="flex-none px-4">
-                    <button onclick="endSetConfirm()" class="bg-neutral-800 border border-neutral-700 text-white px-3 py-1.5 rounded text-[10px] font-bold uppercase tracking-wider">End Set</button>
-                    <div class="text-center mt-2 text-xs font-black text-neutral-500" id="current-set-label">SET 1</div>
+                <div class="flex-none px-3 flex flex-col items-center">
+                    <div class="flex gap-1.5">
+                        <button onclick="endSetConfirm()" class="bg-neutral-800 border border-neutral-700 text-white px-2.5 py-1.5 rounded text-[10px] font-bold uppercase tracking-wider hover:bg-neutral-700 transition-colors">End Set</button>
+                        <button onclick="finishMatchPrompt()" class="bg-red-900 border border-red-700 text-white px-2.5 py-1.5 rounded text-[10px] font-bold uppercase tracking-wider hover:bg-red-800 transition-colors">Finish Match</button>
+                    </div>
+                    <div class="text-center mt-1.5 text-xs font-black text-neutral-500" id="current-set-label">SET 1</div>
                     <div class="text-center mt-0.5 text-xs font-black text-amber-400 tracking-wider" id="current-rotation-label">S1</div>
                 </div>
                 <div class="text-center flex-1">
@@ -371,6 +374,19 @@
                 <div class="flex gap-3 mt-6">
                     <button onclick="closeConfirm(false)" class="flex-1 bg-neutral-800 text-white py-3 rounded-lg font-bold uppercase tracking-wider text-sm border border-neutral-700">Cancel</button>
                     <button onclick="closeConfirm(true)" class="flex-1 bg-red-600 text-white py-3 rounded-lg font-bold uppercase tracking-wider text-sm shadow">Confirm</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Finish Match Modal -->
+        <div id="finish-match-modal" class="hidden absolute inset-0 bg-black/80 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
+            <div class="bg-neutral-900 w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden border border-neutral-800 p-5 text-center">
+                <h3 class="font-black text-white text-lg mb-1">Finish Match?</h3>
+                <p class="text-xs text-neutral-400 mb-5">Do you want to save the Excel report before starting a new match?</p>
+                <div class="flex flex-col gap-2.5">
+                    <button onclick="completeFinishMatch(true)" class="w-full bg-green-600 hover:bg-green-500 text-white py-3 rounded-lg font-black uppercase tracking-wider text-sm shadow transition-colors">Save Excel &amp; New Match</button>
+                    <button onclick="completeFinishMatch(false)" class="w-full bg-red-700 hover:bg-red-600 text-white py-3 rounded-lg font-bold uppercase tracking-wider text-sm shadow transition-colors">Don't Save &amp; New Match</button>
+                    <button onclick="closeFinishMatchModal()" class="w-full bg-neutral-800 hover:bg-neutral-700 text-neutral-300 py-2.5 rounded-lg font-bold uppercase tracking-wider text-xs border border-neutral-700 mt-1 transition-colors">Cancel</button>
                 </div>
             </div>
         </div>
@@ -1056,23 +1072,55 @@
             setInitialServe('us'); // Reset setup view for next set
         }
 
+        function finishMatchPrompt() {
+            document.getElementById('finish-match-modal').classList.remove('hidden');
+        }
+
+        function closeFinishMatchModal() {
+            document.getElementById('finish-match-modal').classList.add('hidden');
+        }
+
+        function resetToNewMatch() {
+            if (servePromptTimer) {
+                clearTimeout(servePromptTimer);
+                servePromptTimer = null;
+            }
+            closeAction();
+            localStorage.removeItem('volleyScoutActiveMatch');
+            state.opponentName = '';
+            state.activeView = 'setup';
+            state.score = { us: 0, them: 0 };
+            state.sets = { us: 0, them: 0 };
+            state.replacedMB = null;
+            state.currentSet = 1;
+            state.rotationPos = 1;
+            state.history = [];
+            state.undoStack = [];
+            const oppInput = document.getElementById('opponent-name-input');
+            if (oppInput) oppInput.value = '';
+            document.getElementById('view-court').classList.add('hidden');
+            document.getElementById('view-court').classList.remove('flex');
+            document.getElementById('view-stats').classList.add('hidden');
+            document.getElementById('view-setup').classList.remove('hidden');
+            setInitialServe('us');
+        }
+
+        function completeFinishMatch(shouldSaveExcel) {
+            closeFinishMatchModal();
+            if (shouldSaveExcel) {
+                if (state.history.length > 0) {
+                    exportExcel();
+                } else {
+                    showToast("No match events to save", true);
+                }
+            }
+            resetToNewMatch();
+            showToast(shouldSaveExcel ? "Excel Saved • New Match Ready" : "Match Dropped • New Match Ready", !shouldSaveExcel);
+        }
+
         function reqConfirmReset() {
             customConfirm("Are you sure you want to completely reset all match data?", () => {
-                localStorage.removeItem('volleyScoutActiveMatch');
-                state.opponentName = '';
-                state.activeView = 'setup';
-                state.score = { us: 0, them: 0 };
-                state.sets = { us: 0, them: 0 };
-                state.replacedMB = null;
-                state.currentSet = 1;
-                state.rotationPos = 1;
-                state.history = [];
-                state.undoStack = [];
-                const oppInput = document.getElementById('opponent-name-input');
-                if (oppInput) oppInput.value = '';
-                document.getElementById('view-stats').classList.add('hidden');
-                document.getElementById('view-setup').classList.remove('hidden');
-                setInitialServe('us');
+                resetToNewMatch();
                 showToast("Match Data Reset", true);
             });
         }
