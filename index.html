@@ -349,6 +349,7 @@
                 <div class="flex bg-neutral-900 border border-neutral-800 p-1 rounded-lg">
                     <button onclick="switchStatsTab('pbp')" id="tab-pbp" class="flex-1 py-1.5 rounded-md text-xs font-black tracking-wider uppercase transition-colors bg-neutral-700 text-white">Play by Play</button>
                     <button onclick="switchStatsTab('player')" id="tab-player" class="flex-1 py-1.5 rounded-md text-xs font-black tracking-wider uppercase transition-colors text-neutral-500 hover:text-white">Player Stats</button>
+                    <button onclick="switchStatsTab('cards')" id="tab-cards" class="flex-1 py-1.5 rounded-md text-xs font-black tracking-wider uppercase transition-colors text-neutral-500 hover:text-white">Player Cards</button>
                 </div>
             </div>
 
@@ -450,7 +451,8 @@
             undoStack: [],
             selectedPos: null,
             subKeepServeMode: false,
-            statsTab: 'pbp' // 'pbp' or 'player'
+            statsTab: 'pbp', // 'pbp', 'player', or 'cards'
+            playerNotes: {}
         };
 
         let servePromptTimer = null;
@@ -471,7 +473,8 @@
                     currentSet: state.currentSet,
                     rotationPos: state.rotationPos,
                     history: state.history,
-                    undoStack: state.undoStack
+                    undoStack: state.undoStack,
+                    playerNotes: state.playerNotes
                 };
                 localStorage.setItem('volleyScoutActiveMatch', JSON.stringify(payload));
             } catch (e) {
@@ -499,9 +502,7 @@
                 state.rotationPos = saved.rotationPos || 1;
                 state.history = saved.history || [];
                 state.undoStack = saved.undoStack || [];
-
-                const oppInput = document.getElementById('opponent-name-input');
-                if (oppInput) oppInput.value = state.opponentName;
+                state.playerNotes = saved.playerNotes || {};
 
                 if (state.activeView === 'court' && Object.keys(state.court).length === 6) {
                     document.getElementById('view-setup').classList.add('hidden');
@@ -1096,6 +1097,7 @@
             state.rotationPos = 1;
             state.history = [];
             state.undoStack = [];
+            state.playerNotes = {};
             const oppInput = document.getElementById('opponent-name-input');
             if (oppInput) oppInput.value = '';
             document.getElementById('view-court').classList.add('hidden');
@@ -1154,14 +1156,13 @@
             state.statsTab = tab;
             const pbpBtn = document.getElementById('tab-pbp');
             const playerBtn = document.getElementById('tab-player');
-            
-            if (tab === 'pbp') {
-                pbpBtn.className = "flex-1 py-1.5 rounded-md text-xs font-black tracking-wider uppercase transition-colors bg-neutral-700 text-white";
-                playerBtn.className = "flex-1 py-1.5 rounded-md text-xs font-black tracking-wider uppercase transition-colors text-neutral-500 hover:text-white";
-            } else {
-                playerBtn.className = "flex-1 py-1.5 rounded-md text-xs font-black tracking-wider uppercase transition-colors bg-neutral-700 text-white";
-                pbpBtn.className = "flex-1 py-1.5 rounded-md text-xs font-black tracking-wider uppercase transition-colors text-neutral-500 hover:text-white";
-            }
+            const cardsBtn = document.getElementById('tab-cards');
+            const activeCls = "flex-1 py-1.5 rounded-md text-xs font-black tracking-wider uppercase transition-colors bg-neutral-700 text-white";
+            const inactiveCls = "flex-1 py-1.5 rounded-md text-xs font-black tracking-wider uppercase transition-colors text-neutral-500 hover:text-white";
+
+            pbpBtn.className = tab === 'pbp' ? activeCls : inactiveCls;
+            playerBtn.className = tab === 'player' ? activeCls : inactiveCls;
+            if (cardsBtn) cardsBtn.className = tab === 'cards' ? activeCls : inactiveCls;
             renderStats();
         }
 
@@ -1302,6 +1303,8 @@
                         </div>
                     </div>
                 `;
+            } else if (state.statsTab === 'cards') {
+                renderPlayerCards(container, filteredHistory, setFilter);
             } else {
                 const pStats = parsePlayerStats(filteredHistory);
 
@@ -1376,9 +1379,370 @@
             }
         }
 
+        // --- Player Cards & WhatsApp Share ---
+        // Adjustable performance thresholds (can be tuned anytime)
+        const CARD_THRESHOLDS = {
+            team: { soGood: 58, bpGood: 40 },
+            atk_oh: { effGood: 25, killGood: 40, effAvg: 12 },
+            atk_mb: { effGood: 35, killGood: 50, effAvg: 20 },
+            rec: { posGood: 58, posAvg: 48 },
+            srv: { aceGood: 6, errGood: 15, errAvg: 22 },
+            blk: { ptsGood: 2, ptsAvg: 1 },
+            dig: { posGood: 55, posAvg: 42 },
+            net: { good: 3, avg: 0 }
+        };
+
+        function rateCardMetric(type, val, extra = 0) {
+            const t = CARD_THRESHOLDS;
+            if (type === 'atk_oh') return (val >= t.atk_oh.effGood && extra >= t.atk_oh.killGood) ? '🟢' : (val >= t.atk_oh.effAvg ? '🟡' : '🔴');
+            if (type === 'atk_mb') return (val >= t.atk_mb.effGood && extra >= t.atk_mb.killGood) ? '🟢' : (val >= t.atk_mb.effAvg ? '🟡' : '🔴');
+            if (type === 'rec') return val >= t.rec.posGood ? '🟢' : (val >= t.rec.posAvg ? '🟡' : '🔴');
+            if (type === 'srv') return (val >= t.srv.aceGood && extra <= t.srv.errGood) ? '🟢' : (extra <= t.srv.errAvg ? '🟡' : '🔴');
+            if (type === 'blk') return val >= t.blk.ptsGood ? '🟢' : (val >= t.blk.ptsAvg ? '🟡' : '🔴');
+            if (type === 'dig') return val >= t.dig.posGood ? '🟢' : (val >= t.dig.posAvg ? '🟡' : '🔴');
+            if (type === 'net') return val >= t.net.good ? '🟢' : (val >= t.net.avg ? '🟡' : '🔴');
+            return '🟢';
+        }
+
+        function buildTeamCardSummary(filteredHistory, setFilter) {
+            const oppLabel = state.opponentName || 'Opponent';
+            const evalData = computeRallyEval(filteredHistory);
+            const pStats = parsePlayerStats(filteredHistory);
+
+            let earnedPts = 0, kills = 0, aces = 0, blocks = 0, ourErrors = 0;
+            Object.values(pStats).forEach(st => {
+                kills += st.atk.k;
+                aces += st.srv.ace;
+                blocks += st.blk.pt;
+                earnedPts += st.atk.k + st.srv.ace + st.blk.pt;
+                ourErrors += st.atk.e + st.atk.b + st.srv.err + st.rec.e + st.blk.err + st.dig.err;
+            });
+
+            const soNum = evalData.soOpp > 0 ? Math.round((evalData.soWon / evalData.soOpp) * 100) : 0;
+            const bpNum = evalData.bpOpp > 0 ? Math.round((evalData.bpWon / evalData.bpOpp) * 100) : 0;
+
+            const setsPlayed = [...new Set(filteredHistory.map(h => h.set))].sort((a, b) => a - b);
+            const setScoreList = setsPlayed.map(sNum => {
+                const sPts = state.history.filter(h => h.set === sNum && (h.type === 'Point' || h.action.startsWith('Point ')));
+                if (sPts.length > 0) return sPts[sPts.length - 1].score;
+                return sNum === state.currentSet ? `${state.score.us}-${state.score.them}` : '0-0';
+            });
+
+            // Find Best and Focus Rotations (by Side-Out % where opportunities > 0)
+            const rotRanks = [];
+            ['S1', 'S2', 'S3', 'S4', 'S5', 'S6'].forEach(rot => {
+                const rEvents = filteredHistory.filter(h => h.rotation === rot);
+                const rEval = computeRallyEval(rEvents);
+                if (rEval.soOpp > 0) {
+                    rotRanks.push({ rot, pct: Math.round((rEval.soWon / rEval.soOpp) * 100) });
+                }
+            });
+            rotRanks.sort((a, b) => b.pct - a.pct);
+            const bestRot = rotRanks.length > 0 ? `${rotRanks[0].rot} (${rotRanks[0].pct}% SO)` : '-';
+            const focusRot = rotRanks.length > 1 ? `${rotRanks[rotRanks.length - 1].rot} (${rotRanks[rotRanks.length - 1].pct}% SO)` : '-';
+
+            const scopeTitle = setFilter === 'all'
+                ? `Our Team ${state.sets.us} – ${state.sets.them} ${oppLabel}`
+                : `Our Team vs. ${oppLabel} (Set ${setFilter})`;
+
+            const lines = [
+                `🏐 *Match Summary: ${scopeTitle}*`,
+                setScoreList.length > 0 ? `Sets: ${setScoreList.join(', ')}` : `Score: ${state.score.us}-${state.score.them}`,
+                `• *Side-Out %:* ${soNum}% ${soNum >= CARD_THRESHOLDS.team.soGood ? '🟢' : '🟡'}`,
+                `• *Break Point %:* ${bpNum}% ${bpNum >= CARD_THRESHOLDS.team.bpGood ? '🟢' : '🟡'}`,
+                `• *Points Earned:* ${earnedPts} (${kills} Kills, ${aces} Aces, ${blocks} Blocks) | *Errors:* ${ourErrors}`
+            ];
+            if (rotRanks.length > 0) {
+                lines.push(`• *Best Rotation:* ${bestRot}${rotRanks.length > 1 ? ` | *Focus:* ${focusRot}` : ''}`);
+            }
+
+            return {
+                scopeTitle,
+                setScoresText: setScoreList.length > 0 ? setScoreList.join(', ') : `${state.score.us}-${state.score.them}`,
+                soNum,
+                bpNum,
+                earnedPts,
+                ourErrors,
+                whatsappText: lines.join('\n')
+            };
+        }
+
+        function buildPlayerCardDetails(st) {
+            const pct = (n, d) => d > 0 ? Math.round((n / d) * 100) : 0;
+            const eff = (k, e, t) => t > 0 ? Math.round(((k - e) / t) * 100) : 0;
+
+            const earned = st.atk.k + st.srv.ace + st.blk.pt;
+            const errors = st.atk.e + st.atk.b + st.srv.err + st.rec.e + st.blk.err + st.dig.err;
+            const net = earned - errors;
+            const netSign = net > 0 ? `+${net}` : `${net}`;
+
+            const killPct = pct(st.atk.k, st.atk.t);
+            const atkEff = eff(st.atk.k, st.atk.e + st.atk.b, st.atk.t);
+            const posPct = pct(st.rec.pos, st.rec.t);
+            const perfPct = pct(st.rec.perf, st.rec.t);
+            const acePct = pct(st.srv.ace, st.srv.t);
+            const srvErrPct = pct(st.srv.err, st.srv.t);
+            const digPosPct = pct(st.dig.pos, st.dig.t);
+
+            const lines = [];
+
+            if (st.role !== 'L') {
+                lines.push({
+                    label: 'Impact',
+                    text: `${earned} pts (${netSign} Net)`,
+                    dot: rateCardMetric('net', net)
+                });
+            }
+
+            if (st.atk.t > 0 && (st.role === 'OH' || st.role === 'OP' || st.role === 'MB' || st.atk.t >= 3)) {
+                const effSign = atkEff > 0 ? `+${atkEff}%` : `${atkEff}%`;
+                lines.push({
+                    label: 'Attack',
+                    text: `${st.atk.k}/${st.atk.t} Kills (${killPct}% Kill, ${effSign} Eff)`,
+                    dot: rateCardMetric(st.role === 'MB' ? 'atk_mb' : 'atk_oh', atkEff, killPct)
+                });
+            }
+
+            if (st.rec.t > 0 && (st.role === 'OH' || st.role === 'L' || st.rec.t >= 4)) {
+                lines.push({
+                    label: 'Reception',
+                    text: `${st.rec.t} passes (${posPct}% Pos, ${perfPct}% Perf, ${st.rec.e} Err)`,
+                    dot: rateCardMetric('rec', posPct)
+                });
+            }
+
+            if (st.srv.t > 0) {
+                lines.push({
+                    label: 'Serve',
+                    text: `${st.srv.t} serves (${st.srv.ace} Aces, ${st.srv.err} Err)`,
+                    dot: rateCardMetric('srv', acePct, srvErrPct)
+                });
+            }
+
+            if (st.role === 'MB' && st.blk.t > 0) {
+                lines.push({
+                    label: 'Block',
+                    text: `${st.blk.pt} Kill Blks, ${st.blk.tch} Touches (${st.blk.err} Err)`,
+                    dot: rateCardMetric('blk', st.blk.pt)
+                });
+            }
+
+            if (st.dig.t > 0 && (st.role === 'L' || st.role === 'OH' || st.role === 'OP' || st.role === 'S')) {
+                lines.push({
+                    label: 'Digs',
+                    text: `${st.dig.pos}/${st.dig.t} Playable (${digPosPct}% Dig +, ${st.dig.err} Err)`,
+                    dot: rateCardMetric('dig', digPosPct)
+                });
+            }
+
+            return { earned, netSign, lines };
+        }
+
+        function getPlayerCardWhatsAppText(playerKey) {
+            const setFilter = document.getElementById('stat-filter-set').value;
+            const filteredHistory = setFilter === 'all' ? state.history : state.history.filter(h => h.set == setFilter);
+            const pStats = parsePlayerStats(filteredHistory);
+            const st = pStats[playerKey];
+            if (!st) return '';
+
+            const { lines } = buildPlayerCardDetails(st);
+            const oppLabel = state.opponentName || 'Opponent';
+            const scopeTag = setFilter === 'all' ? `${state.sets.us}–${state.sets.them}` : `Set ${setFilter}`;
+            const noteVal = (state.playerNotes[playerKey] || '').trim();
+
+            const out = [
+                `📊 *${st.num ? '#' + st.num + ' ' : ''}${st.name}${st.role ? ' (' + st.role + ')' : ''}* — vs. ${oppLabel} (${scopeTag})`,
+                ...lines.map(l => `• *${l.label}:* ${l.text} ${l.dot}`)
+            ];
+            if (noteVal) {
+                out.push(`💬 _Coach Note:_ ${noteVal}`);
+            }
+            return out.join('\n');
+        }
+
+        function copyCardText(text, label) {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            try {
+                document.execCommand('copy');
+                showToast(`📋 Copied ${label}`);
+            } catch (e) {
+                showToast('Unable to copy text', true);
+            }
+            document.body.removeChild(ta);
+        }
+
+        function copyTeamCardSummary() {
+            const setFilter = document.getElementById('stat-filter-set').value;
+            const filteredHistory = setFilter === 'all' ? state.history : state.history.filter(h => h.set == setFilter);
+            const summary = buildTeamCardSummary(filteredHistory, setFilter);
+            copyCardText(summary.whatsappText, 'Team Summary');
+        }
+
+        function copyIndividualCard(playerKey, label) {
+            const text = getPlayerCardWhatsAppText(playerKey);
+            if (text) copyCardText(text, label);
+        }
+
+        function toggleCardPreview(previewId, playerKey = null) {
+            const box = document.getElementById(`card-preview-${previewId}`);
+            if (!box) return;
+            if (box.classList.contains('hidden')) {
+                if (previewId === 'team') {
+                    const setFilter = document.getElementById('stat-filter-set').value;
+                    const filteredHistory = setFilter === 'all' ? state.history : state.history.filter(h => h.set == setFilter);
+                    box.textContent = buildTeamCardSummary(filteredHistory, setFilter).whatsappText;
+                } else {
+                    box.textContent = getPlayerCardWhatsAppText(playerKey);
+                }
+                box.classList.remove('hidden');
+            } else {
+                box.classList.add('hidden');
+            }
+        }
+
+        function updateCardNote(playerKey, safeDomId, value) {
+            state.playerNotes[playerKey] = value;
+            saveMatchState();
+            const box = document.getElementById(`card-preview-${safeDomId}`);
+            if (box && !box.classList.contains('hidden')) {
+                box.textContent = getPlayerCardWhatsAppText(playerKey);
+            }
+        }
+
+        function renderPlayerCards(container, filteredHistory, setFilter) {
+            if (filteredHistory.length === 0) {
+                container.innerHTML = '<div class="text-neutral-500 italic p-4 text-center">No match data recorded yet to build cards.</div>';
+                return;
+            }
+
+            const pStats = parsePlayerStats(filteredHistory);
+            const orderedPlayers = [];
+            state.roster.forEach(r => {
+                if (pStats[r.id]) orderedPlayers.push(pStats[r.id]);
+            });
+            Object.values(pStats).forEach(st => {
+                if (!orderedPlayers.some(p => p.id === st.id)) orderedPlayers.push(st);
+            });
+
+            const teamSummary = buildTeamCardSummary(filteredHistory, setFilter);
+            const oppLabel = state.opponentName || 'Opponent';
+
+            let html = `
+                <div class="flex items-center justify-between text-[11px] text-neutral-400 px-1">
+                    <span><span class="text-green-400 font-bold">🟢 Good</span> / <span class="text-amber-400 font-bold">🟡 Avg</span> / <span class="text-red-400 font-bold">🔴 Focus</span></span>
+                    <span class="font-bold text-neutral-300">1-Tap WhatsApp Copy</span>
+                </div>
+
+                <!-- Team Group Chat Card -->
+                <div class="bg-gradient-to-br from-red-950/80 to-neutral-900 border border-red-800/60 rounded-xl p-4 shadow-lg">
+                    <div class="flex items-center justify-between mb-2">
+                        <span class="text-[10px] font-black uppercase tracking-widest text-red-300 bg-red-900/60 px-2 py-0.5 rounded">Team Group Chat Card</span>
+                        <button onclick="toggleCardPreview('team')" class="text-[11px] font-bold text-neutral-300 hover:text-white underline">Preview Text</button>
+                    </div>
+                    <h3 class="text-base font-black text-white">${teamSummary.scopeTitle}</h3>
+                    <p class="text-xs text-neutral-400 font-mono mb-3">Sets: ${teamSummary.setScoresText}</p>
+
+                    <div class="grid grid-cols-3 gap-2 mb-3 text-center">
+                        <div class="bg-neutral-950/70 p-2 rounded-lg border border-neutral-800">
+                            <div class="text-[10px] text-neutral-400 font-bold uppercase">Side-Out</div>
+                            <div class="text-sm font-black text-white">${teamSummary.soNum}% ${teamSummary.soNum >= CARD_THRESHOLDS.team.soGood ? '🟢' : '🟡'}</div>
+                        </div>
+                        <div class="bg-neutral-950/70 p-2 rounded-lg border border-neutral-800">
+                            <div class="text-[10px] text-neutral-400 font-bold uppercase">Break Pt</div>
+                            <div class="text-sm font-black text-white">${teamSummary.bpNum}% ${teamSummary.bpNum >= CARD_THRESHOLDS.team.bpGood ? '🟢' : '🟡'}</div>
+                        </div>
+                        <div class="bg-neutral-950/70 p-2 rounded-lg border border-neutral-800">
+                            <div class="text-[10px] text-neutral-400 font-bold uppercase">Earned/Err</div>
+                            <div class="text-sm font-black text-white">${teamSummary.earnedPts} / ${teamSummary.ourErrors}</div>
+                        </div>
+                    </div>
+
+                    <div id="card-preview-team" class="hidden mb-3 bg-neutral-950 border border-neutral-800 rounded-lg p-3 text-xs font-mono text-neutral-200 whitespace-pre-wrap leading-relaxed"></div>
+
+                    <button onclick="copyTeamCardSummary()" class="w-full bg-green-600 hover:bg-green-500 text-white py-2.5 rounded-lg font-black text-xs uppercase tracking-wider shadow flex items-center justify-center gap-2 transition-colors">
+                        <span>📋</span> Copy Team Summary
+                    </button>
+                </div>
+            `;
+
+            if (orderedPlayers.length === 0) {
+                html += '<div class="text-neutral-500 italic p-4 text-center">No individual player actions recorded for this filter.</div>';
+                container.innerHTML = html;
+                return;
+            }
+
+            html += `
+                <div class="pt-1 flex items-center justify-between">
+                    <h3 class="text-xs font-black uppercase tracking-widest text-neutral-400">Player Cards (${orderedPlayers.length})</h3>
+                    <span class="text-[10px] text-neutral-500">Add optional coach note</span>
+                </div>
+            `;
+
+            orderedPlayers.forEach((st, idx) => {
+                const { netSign, lines } = buildPlayerCardDetails(st);
+                const safeDomId = `pcard-${idx}`;
+                const escapedKey = String(st.id).replace(/'/g, "\\'");
+                const existingNote = (state.playerNotes[st.id] || '').replace(/"/g, '&quot;');
+                const playerLabel = `${st.num ? '#' + st.num + ' ' : ''}${st.name}`;
+                const netColor = netSign.startsWith('+')
+                    ? 'text-green-400 bg-green-950/60 border-green-800/50'
+                    : (netSign === '0' ? 'text-neutral-300 bg-neutral-800 border-neutral-700' : 'text-red-400 bg-red-950/60 border-red-800/50');
+
+                html += `
+                    <div class="bg-neutral-900 border border-neutral-800 rounded-xl p-4 shadow-md space-y-3">
+                        <div class="flex items-center justify-between border-b border-neutral-800 pb-2.5">
+                            <div class="flex items-center gap-2.5">
+                                <div class="w-9 h-9 rounded-full bg-neutral-800 border border-neutral-700 flex items-center justify-center font-black text-xs text-red-400">${st.role || '-'}</div>
+                                <div>
+                                    <div class="font-black text-white text-base leading-tight">${playerLabel}</div>
+                                    <div class="text-[11px] text-neutral-400 font-semibold">vs. ${oppLabel}</div>
+                                </div>
+                            </div>
+                            <span class="text-xs font-black px-2 py-1 rounded border ${netColor}">${netSign} Net</span>
+                        </div>
+
+                        <div class="space-y-1.5">
+                            ${lines.map(l => `
+                                <div class="flex items-center justify-between bg-neutral-950/60 px-3 py-2 rounded-lg border border-neutral-800/60 text-xs">
+                                    <div>
+                                        <span class="font-bold text-neutral-400 mr-1.5">${l.label}:</span>
+                                        <span class="font-bold text-white">${l.text}</span>
+                                    </div>
+                                    <span class="text-sm ml-2 shrink-0">${l.dot}</span>
+                                </div>
+                            `).join('')}
+                        </div>
+
+                        <div>
+                            <label class="text-[10px] font-bold uppercase tracking-wider text-neutral-500 block mb-1">💬 Optional Coach Note</label>
+                            <input type="text" oninput="updateCardNote('${escapedKey}', '${safeDomId}', this.value)" value="${existingNote}" placeholder="Add a quick note before copying..." class="w-full bg-neutral-950 text-neutral-200 text-xs p-2 rounded-lg border border-neutral-800 focus:border-red-500 outline-none">
+                        </div>
+
+                        <div id="card-preview-${safeDomId}" class="hidden bg-neutral-950 border border-neutral-800 rounded-lg p-3 text-xs font-mono text-neutral-200 whitespace-pre-wrap leading-relaxed"></div>
+
+                        <div class="flex gap-2 pt-0.5">
+                            <button onclick="toggleCardPreview('${safeDomId}', '${escapedKey}')" class="px-3 py-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-xs font-bold border border-neutral-700 transition-colors">
+                                Preview Text
+                            </button>
+                            <button onclick="copyIndividualCard('${escapedKey}', '${playerLabel.replace(/'/g, "\\'")}')" class="flex-1 bg-green-600 hover:bg-green-500 text-white py-2.5 rounded-lg font-black text-xs uppercase tracking-wider shadow flex items-center justify-center gap-1.5 transition-colors">
+                                <span>📋</span> Copy Card
+                            </button>
+                        </div>
+                    </div>
+                `;
+            });
+
+            container.innerHTML = html;
+        }
+
         function exportExcel() {
             if (state.history.length === 0) return showToast("No data to export", true);
-            if (typeof XLSX === 'undefined') return showToast("Excel library loading, please retry", true);
+            if (typeof XLSX === 'undefined') return showToast("Excel library still loading, try again", true);
 
             const wb = XLSX.utils.book_new();
             const pctStr = (n, d) => d > 0 ? ((n / d) * 100).toFixed(1) + '%' : '0.0%';
@@ -1387,7 +1751,7 @@
             const setsPlayed = [...new Set(state.history.map(h => h.set))].sort((a, b) => a - b);
             const matchStats = parsePlayerStats(state.history);
 
-            // Totals for Team Box Score
+            // --- Sheet 1: Team Box Score (with Side-Out %, Break Point % & Rotation S1-S6) ---
             const tot = {
                 pts: 0, net: 0,
                 srvT: 0, srvAce: 0, srvErr: 0,
@@ -1428,14 +1792,13 @@
                 ]);
             });
 
-            // --- SHEET 1: Team Box Score (including Side-Out %, Break Point %, & Rotation S1-S6) ---
             const matchEval = computeRallyEval(state.history);
             const teamErrorsTotal = tot.atkE + tot.atkB + tot.srvErr + tot.recErr + tot.blkErr + tot.digErr;
-            const sheetTitle = state.opponentName
+            const boxScoreTitle = state.opponentName
                 ? `VOLLEYSCOUT ELITE - TEAM BOX SCORE (VS ${state.opponentName.toUpperCase()})`
-                : "VOLLEYSCOUT ELITE - TEAM BOX SCORE & EVALUATION";
+                : "VOLLEYSCOUT ELITE - TEAM BOX SCORE";
             const sheet1Data = [
-                [sheetTitle],
+                [boxScoreTitle],
                 [],
                 ["SIDE-OUT & BREAK POINT EVALUATION"],
                 ["Scope", "Score (Us-Them)", "Side-Out Won", "Side-Out Opp", "Side-Out %", "Break Points Won", "Break Point Opp", "Break Point %", "Earned Pts (K+A+B)", "Opp Errors / Other", "Our Total Errors"],
@@ -1456,7 +1819,6 @@
                 ]);
             });
 
-            // Rotation S1-S6 Breakdown Table
             sheet1Data.push([]);
             sheet1Data.push(["ROTATION EVALUATION (S1 - S6)"]);
             sheet1Data.push(["Rotation", "Side-Out Won", "Side-Out Opp", "Side-Out %", "Break Points Won", "Break Point Opp", "Break Point %", "Total Pts Won", "Total Pts Lost", "Net (+/-)"]);
@@ -1464,16 +1826,7 @@
                 const rotEvents = state.history.filter(h => h.rotation === rot);
                 const rEval = computeRallyEval(rotEvents);
                 sheet1Data.push([
-                    rot,
-                    rEval.soWon,
-                    rEval.soOpp,
-                    rEval.soPct,
-                    rEval.bpWon,
-                    rEval.bpOpp,
-                    rEval.bpPct,
-                    rEval.usPts,
-                    rEval.themPts,
-                    rEval.usPts - rEval.themPts
+                    rot, rEval.soWon, rEval.soOpp, rEval.soPct, rEval.bpWon, rEval.bpOpp, rEval.bpPct, rEval.usPts, rEval.themPts, rEval.usPts - rEval.themPts
                 ]);
             });
 
@@ -1500,40 +1853,34 @@
             const wsBox = XLSX.utils.aoa_to_sheet(sheet1Data);
             XLSX.utils.book_append_sheet(wb, wsBox, "Team Box Score");
 
-            // --- SHEET 2: Play by Play ---
-            const pbpData = [
-                ["Time", "Set", "Rotation", "Score", "Serving", "Phase", "Action"]
-            ];
+            // --- Sheet 2: Chronological Play by Play ---
+            const pbpData = [["Time", "Set", "Rotation", "Score", "Serving", "Phase", "Action"]];
             state.history.forEach(row => {
                 pbpData.push([
-                    row.time,
-                    row.set,
-                    row.rotation || '',
-                    row.score,
+                    row.time, row.set, row.rotation || '', row.score,
                     row.servingBefore ? (row.servingBefore === 'us' ? 'Us' : 'Them') : '',
-                    row.phase || '',
-                    row.action
+                    row.phase || '', row.action
                 ]);
             });
             const wsPbp = XLSX.utils.aoa_to_sheet(pbpData);
             XLSX.utils.book_append_sheet(wb, wsPbp, "Play by Play");
 
-            // --- SHEETS 3+: Individual Player Sheets ---
+            // --- Sheets 3+: Individual Player Sheets ---
             const usedSheetNames = new Set(["Team Box Score", "Play by Play"]);
-            const allPlayersForSheets = [...state.roster];
-            playerOrder.forEach(st => {
-                if (!allPlayersForSheets.some(r => r.id === st.id)) {
-                    allPlayersForSheets.push({ id: st.id, num: st.num, name: st.name, role: st.role });
+            const playersToExport = [...state.roster];
+            Object.values(matchStats).forEach(st => {
+                if (!playersToExport.some(r => r.id === st.id)) {
+                    playersToExport.push({ id: st.id, num: st.num, name: st.name, role: st.role });
                 }
             });
 
-            allPlayersForSheets.forEach(player => {
-                const rawName = `${player.num ? '#' + player.num + ' ' : ''}${player.name || 'Player'}`.replace(/[:\\/?*\[\]]/g, '').trim() || 'Player';
-                let sheetName = rawName.slice(0, 31);
-                let counter = 2;
+            playersToExport.forEach(player => {
+                const rawTitle = `${player.num ? '#' + player.num + ' ' : ''}${player.name || 'Player'}`.replace(/[:\\/?*\[\]]/g, '').trim() || 'Player';
+                let sheetName = rawTitle.slice(0, 31);
+                let suffix = 2;
                 while (usedSheetNames.has(sheetName)) {
-                    const suffix = ` (${counter++})`;
-                    sheetName = rawName.slice(0, 31 - suffix.length) + suffix;
+                    const tag = ` (${suffix++})`;
+                    sheetName = rawTitle.slice(0, 31 - tag.length) + tag;
                 }
                 usedSheetNames.add(sheetName);
 
@@ -1552,7 +1899,7 @@
 
                 const buildPlayerScopeRow = (label, eventsSubset) => {
                     const statsMap = parsePlayerStats(eventsSubset);
-                    const st = statsMap[player.id] || statsMap[player.name] || {
+                    const st = statsMap[player.id] || {
                         atk: { t: 0, k: 0, p: 0, b: 0, e: 0 },
                         rec: { t: 0, perf: 0, pos: 0, neg: 0, e: 0 },
                         srv: { t: 0, ace: 0, good: 0, neu: 0, err: 0 },
@@ -1580,7 +1927,7 @@
                 pSheetData.push(["PLAYER ACTION LOG"]);
                 pSheetData.push(["Time", "Set", "Rotation", "Score", "Skill", "Rating"]);
 
-                const fullPlayerStats = matchStats[player.id] || matchStats[player.name];
+                const fullPlayerStats = matchStats[player.id];
                 if (fullPlayerStats && fullPlayerStats.logs.length > 0) {
                     fullPlayerStats.logs.forEach(l => {
                         pSheetData.push([l.time, l.set, l.rotation || '', l.score, l.skill, l.quality]);
@@ -1593,17 +1940,22 @@
                 XLSX.utils.book_append_sheet(wb, wsPlayer, sheetName);
             });
 
+            const dateStr = new Date().toISOString().slice(0, 10);
             const safeOpp = state.opponentName
-                ? state.opponentName.replace(/[/\\?%*:|"<>]/g, '').trim().replace(/\s+/g, '_')
+                ? state.opponentName.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '')
                 : '';
             const fileName = safeOpp
-                ? `VolleyScout_vs_${safeOpp}_${new Date().toISOString().slice(0, 10)}.xlsx`
-                : `VolleyScout_Match_${new Date().toISOString().slice(0, 10)}.xlsx`;
+                ? `VolleyScout_vs_${safeOpp}_${dateStr}.xlsx`
+                : `VolleyScout_Match_${dateStr}.xlsx`;
             XLSX.writeFile(wb, fileName);
         }
 
         // Boot
         initApp();
+        if (state.opponentName) {
+            const oppInput = document.getElementById('opponent-name-input');
+            if (oppInput) oppInput.value = state.opponentName;
+        }
     </script>
     <script>
       if ('serviceWorker' in navigator) {
