@@ -1,6 +1,6 @@
 {
-  "name": "VolleyScout Elite",
-  "short_name": "VolleyScout",
+  "name": "V-Scout Elite",
+  "short_name": "V-Scout",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
